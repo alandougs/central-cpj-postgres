@@ -38,7 +38,8 @@ $("#f-pessoas").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.tar
 
   return l+(p.processos?`<div><b>Processos:</b> ${cel("processo",p.processos)}</div>`:"")+(p.bos?`<div><b>BO:</b> ${cel("bo",p.bos)}</div>`:"")+(p.placas||p.veiculos?`<div><b>Veículos:</b> ${cel("placa",p.placas)} ${esc(p.veiculos||"")}</div>`:"")||'<span class="muted">—</span>'};
 
- let h=j.aviso&&!ps.length?`<div class="aviso">${esc(j.aviso)}</div>`:(!ps.length?'<div class="aviso">Nenhum resultado.</div>':"");
+ const nAutos=(j.ocorrencias||[]).length+(j.trechos||[]).length;
+ let h=ps.length?"":nAutos?'<div class="muted" style="margin-bottom:6px">Nenhum registro qualificado de pessoa (pessoas.csv ou base de consulta). Veja abaixo o que consta dos autos.</div>':`<div class="aviso">${esc(j.aviso||"Nenhum resultado.")}</div>`;
 
  if(ps.length)h+=`<div class="muted" style="margin-bottom:6px">${ps.length} registro(s). Cada linha é um <b>registro de origem</b>; homônimos não são unidos automaticamente.</div><div class="card" style="padding:4px 10px;overflow:auto"><table><thead><tr><th>Nome</th><th>Mãe / Pai</th><th>CPF / RG</th><th>Telefones</th><th>Endereços</th><th>Empresas / CNPJ</th><th>Antecedentes</th><th>Origem</th></tr></thead><tbody>${ps.map((p,i)=>`<tr>
 
@@ -55,6 +56,9 @@ $("#f-pessoas").onsubmit=async e=>{e.preventDefault();const f=new FormData(e.tar
   <td>${p.origem==="caso"?`<a class="lk" data-caso="${esc(p.fonte)}">${esc(p.fonte)}</a>`:`<span class="badge">consulta</span> ${esc(p.fonte)}`}<div class="muted">${esc(p.localizador||"")}</div></td></tr>`).join("")}</tbody></table></div>`;
 
  if(j.ocorrencias.length)h+=`<div class="card" style="margin-top:10px"><h4>Ocorrências nos autos</h4><table><tbody>${j.ocorrencias.map(o=>`<tr><td><a class="lk" data-caso="${esc(o.caso)}">${esc(o.caso)}</a></td><td>${esc(o.tipo)}</td><td>${esc(o.valor)}</td><td>pág. ${esc(o.pagina??"—")}</td></tr>`).join("")}</tbody></table></div>`;
+
+ if(j.aviso_trechos&&!(j.trechos||[]).length)h+=`<div class="aviso" style="margin-top:10px">${esc(j.aviso_trechos)}</div>`;
+ if((j.trechos||[]).length)h+=`<div class="card" style="margin-top:10px"><h4>Trechos nos autos (${j.trechos.length})</h4>${j.aviso_trechos?`<div class="aviso">${esc(j.aviso_trechos)}</div>`:""}<p class="muted">Busca literal no texto indexado dos autos. Nome igual não significa a mesma pessoa: confira no original.${j.trechos.length>=50?" Mostrando os 50 primeiros; refine a busca.":""}</p>${j.trechos.map(resTrechoHTML).join("")}</div>`;
 
  $("#r-pessoas").innerHTML=h;
 
@@ -132,13 +136,32 @@ async function verVinculos(tipo,valor,rotulo,voltar){if(!valor){toast("Registro 
 
   $("#r-vinc").scrollIntoView({behavior:"smooth"})}catch(x){$("#r-vinc").innerHTML=`<div class="aviso alerta">${esc(x.message)}</div>`}}
 
+// Protocolo de marcação: a busca devolve `trecho` sem marcador nenhum e `marcas` com os
+// intervalos [inicio,fim) a destacar, em unidade UTF-16. Nada no texto é lido como marcador —
+// colchete vindo dos autos ("[dígito incerto]", "[PESQUISAR: CNPJ]", regras 3 e 17) é conteúdo,
+// não termo casado. Marca malformada derruba só o destaque: o texto segue escapado e inteiro.
+function trechoHTML(r){
+ const t=String(r&&r.trecho!=null?r.trecho:""),m=Array.isArray(r&&r.marcas)?r.marcas:[];
+ let fim=0,h="";
+ for(const par of m){
+  if(!Array.isArray(par)||par.length!==2)return esc(t);
+  const i=par[0],j=par[1];
+  if(!Number.isInteger(i)||!Number.isInteger(j)||i<fim||j<=i||j>t.length)return esc(t);
+  h+=esc(t.slice(fim,i))+"<mark>"+esc(t.slice(i,j))+"</mark>";fim=j;
+ }
+ return h+esc(t.slice(fim));
+}
+
+// Um resultado da busca textual (aba Texto e trechos nos autos da aba Pessoas).
+function resTrechoHTML(r){return `<div class="res"><div class="meta"><b>${esc(r.caso||"—")}</b> · ${esc(r.tipo)} · ${r.pagina?"pág. "+r.pagina:esc(r.secao||"")}${r.fls?" · fls. "+esc(r.fls):""} · ${r.caso?`<a class="lk" href="/arquivo/${enc(r.caso)}/${r.arquivo.split(/[\\/]/).slice(2).map(enc).join("/")}" target="_blank">abrir</a>`:esc(r.arquivo)}</div><div class="tx">${trechoHTML(r)}</div></div>`}
+
 $("#f-busca").onsubmit=async e=>{e.preventDefault();const q=$("#q-busca").value.trim();if(!q)return;$("#r-busca").innerHTML=barraHTML(0,true);
 
  try{const j=await api(`/api/busca?q=${enc(q)}&tipo=${$("#tp-busca").value}`);let h=j.aviso?`<div class="aviso">${esc(j.aviso)}</div>`:"";
 
- if(j.entidades.length)h+=`<div class="card" style="margin-bottom:12px"><h4>Identificador em ${new Set(j.entidades.map(x=>x.caso)).size} caso(s)</h4><table><tbody>${j.entidades.map(x=>`<tr><td><b>${esc(x.caso)}</b></td><td>${esc(x.tipo)}</td><td>${esc(x.valor)}</td><td>pág. ${esc(x.pagina??"—")}</td></tr>`).join("")}</tbody></table></div>`;
+ if(j.entidades.length)h+=`<div class="card" style="margin-bottom:12px"><h4>Identificador em ${new Set(j.entidades.map(x=>x.caso)).size} caso(s)</h4>${j.entidades_truncado?`<div class="aviso">Mostrando as ${j.entidades.length} primeiras ocorrências (em ordem de caso e página); há mais nos autos.</div>`:""}<table><tbody>${j.entidades.map(x=>`<tr><td><b>${esc(x.caso)}</b></td><td>${esc(x.tipo)}</td><td>${esc(x.valor)}</td><td>pág. ${esc(x.pagina??"—")}</td></tr>`).join("")}</tbody></table></div>`;
 
- h+=`<div class="card">${j.trechos.length?j.trechos.map(r=>`<div class="res"><div class="meta"><b>${esc(r.caso||"—")}</b> · ${esc(r.tipo)} · ${r.pagina?"pág. "+r.pagina:esc(r.secao||"")}${r.fls?" · fls. "+esc(r.fls):""} · ${r.caso?`<a class="lk" href="/arquivo/${enc(r.caso)}/${r.arquivo.split(/[\\/]/).slice(2).map(enc).join("/")}" target="_blank">abrir</a>`:esc(r.arquivo)}</div><div class="tx">${esc(r.trecho).replace(/\[([^\]]+)\]/g,"<mark>$1</mark>")}</div></div>`).join(""):'<div class="vazio">Nada encontrado</div>'}</div>`;$("#r-busca").innerHTML=h}catch(x){$("#r-busca").innerHTML=`<div class="aviso">${esc(x.message)}</div>`}};
+ h+=`<div class="card">${j.trechos.length?j.trechos.map(resTrechoHTML).join(""):'<div class="vazio">Nada encontrado</div>'}</div>`;$("#r-busca").innerHTML=h}catch(x){$("#r-busca").innerHTML=`<div class="aviso">${esc(x.message)}</div>`}};
 
 
 

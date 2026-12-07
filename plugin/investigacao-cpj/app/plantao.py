@@ -35,6 +35,13 @@ TENTATIVAS_MAX = 2
 def agora(): return datetime.datetime.now().isoformat(timespec="seconds")
 
 
+def _pasta_caso(ws, id_):
+    """PE01 (mesmo contrato de caso.caminho): casos\\<ID> ou, com baixa, casos\\<ID>-entregue."""
+    base = os.path.join(ws, "casos", id_)
+    entregue = base + "-entregue"
+    return entregue if not os.path.isdir(base) and os.path.isdir(entregue) else base
+
+
 # ------------------------------------------------------------------ expediente (economia: IA automática só no horário de trabalho)
 DIAS_SEMANA = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
 EXPEDIENTE_PADRAO = {"ativo": True, "dias": [0, 1, 2, 3, 4], "inicio": "09:00", "fim": "18:00", "feriados": []}
@@ -119,7 +126,7 @@ ACOES = {
                  "5 'iniciando'; de 10 a 45 marcos da análise (um por bloco); 50 'análise concluída'; 65 'minuta redigida'; "
                  "75 'rastreabilidade'; 85 'revisão'; 95 'DOCX gerado'; 100 'concluído'"),
     "revisar": ("Revisão do relatório (IA)",
-                "Revise a minuta mais recente de casos\\{id}\\03-relatorios com as instruções do agente revisor-de-relatorio "
+                "Revise a minuta mais recente em 03-relatorios da pasta do caso com as instruções do agente revisor-de-relatorio "
                 "(skill investigacao-cpj:revisar-relatorio ou portatil\\05-revisar-relatorio.md) e grave revisao-vNN.md. Não altere a minuta.",
                 "10 'iniciando'; 40 'afirmações conferidas até a metade'; 80 'conferência concluída'; 100 'concluído'"),
     "financeiro": ("Caminho do dinheiro (IA)", "Use a skill investigacao-cpj:analista-financeiro para o caso {id} (ou portatil\\03-analista-financeiro.md). Gere fluxo-financeiro.csv e fluxo-financeiro.md apenas com dados documentados, citando páginas; registre lacunas.", "10 'iniciando'; 50 'transações normalizadas'; 90 'fluxo e lacunas gravados'; 100 'concluído'"),
@@ -134,7 +141,33 @@ ACOES = {
                 "5 'iniciando esteira'; 15 'OCR e RAG verificados'; 35 'análise documental concluída'; "
                 "55 'caminho do dinheiro mapeado'; 75 'minuta redigida'; 90 'revisão independente aprovada'; "
                 "100 'DOCX oficial gerado e esteira concluída'"),
+    # FL05: pedido do redator (não é botão da Central). Só o agente direcionado reserva; convive com o pedido de relatório.
+    "fluxograma": ("Fluxograma do caminho do dinheiro (IA)",
+                   "Gere SOMENTE o PNG do caminho do dinheiro do caso {id}; não redija, revise nem altere minuta, CSV ou outro arquivo. "
+                   "A partir da raiz do workspace, execute: .venv\\Scripts\\python.exe -B "
+                   "plugin\\investigacao-cpj\\skills\\relatorio-ip-fraude\\scripts\\gerar_diagrama_financeiro.py \"{csv}\" \"{png}\" --caso \"{id}\" "
+                   "(regra 25 de AGENTS.md: hipótese em seta tracejada, só a parcela da vítima). Confirme que o PNG foi criado e abre; "
+                   "abra-o e confira se valores e destinatários batem com o CSV. Se o script falhar, use 'falhar' com a mensagem dele.",
+                   "10 'iniciando'; 60 'PNG gerado'; 90 'PNG conferido'; 100 'concluído'"),
 }
+
+
+def params_fluxograma(ws, caso, observacoes):
+    """CSV e PNG do pedido de fluxograma, validados: CSV existente em 02-analise do caso; PNG novo em 03-relatorios."""
+    try:
+        d = json.loads(observacoes or "")
+        csv, png = os.path.abspath(d["csv"]), os.path.abspath(d["png"])
+    except (ValueError, KeyError, TypeError):
+        raise ValueError("Pedido de fluxograma exige observacoes em JSON com 'csv' e 'png'.")
+    if not re.fullmatch(r"[A-Za-z0-9][\w.\- ]{0,79}", caso or "") or not os.path.isdir(_pasta_caso(ws, caso)):
+        raise ValueError(f"Caso inexistente ou identificador inválido: {caso}")
+    base = os.path.normcase(os.path.abspath(_pasta_caso(ws, caso)))
+    dentro = lambda p, sub: os.path.normcase(os.path.dirname(p)) == os.path.join(base, sub)
+    if not (dentro(csv, "02-analise") and csv.lower().endswith(".csv") and os.path.isfile(csv)):
+        raise ValueError(f"CSV do fluxograma inexistente ou fora de casos\\{caso}\\02-analise: {csv}")
+    if not (dentro(png, "03-relatorios") and png.lower().endswith(".png")):
+        raise ValueError(f"PNG do fluxograma deve ficar em casos\\{caso}\\03-relatorios: {png}")
+    return {"csv": csv, "png": png}
 
 
 def montar_prompt(job, ws, modo="auto", agente=None):
@@ -156,17 +189,19 @@ def montar_prompt(job, ws, modo="auto", agente=None):
             fim = ("Ao final, atualize caso.json com caso.py quando a skill indicar e responda com um resumo de até 6 linhas: o que foi "
                    "feito, arquivos gerados e pendências para o investigador conferir.")
     return (
-        f"PEDIDO {job['id']} — {titulo} — acionado na Central CPJ por '{job['solicitante']}'. Execute sem fazer perguntas: siga as "
-        "recomendações padrão dos procedimentos; onde faltar dado, use placeholders {...} e liste as pendências no resumo final.\n"
-        f"Workspace: {ws}. Caso: {id_} (pasta casos\\{id_}). Siga AGENTS.md (e CLAUDE.md, se for Claude) deste workspace.\n"
+        f"PEDIDO {job['id']} — {titulo} — acionado na Central CPJ por '{job['solicitante']}'. Resolva decisões rotineiras sem perguntas "
+        "pelas recomendações dos procedimentos; os bloqueios de AGENTS.md prevalecem. Sem O.S. vigente localizada ou com "
+        "extração incompleta, não redija o relatório: registre a lacuna e avise o operador antes da redação. Para outros dados "
+        "faltantes, use placeholders {...} e liste as pendências, sem contornar bloqueios.\n"
+        f"Workspace: {ws}. Caso: {id_} (pasta {os.path.relpath(_pasta_caso(ws, id_), ws)}). Leia primeiro MEMORIA.md, ponto de entrada comum deste workspace, e as fontes vigentes AGENTS.md e calibracao/licoes-aprendidas.md antes dos procedimentos. Regras vigentes prevalecem sobre cópias antigas em skills/portáteis; fatos permanecem somente neste caso.\n"
         "Fonte dos fatos: SOMENTE os documentos do próprio caso (IP e peças enviadas). Bases de consulta (consulta\\, Muralha "
         "Paulista) e relatórios de referência (referencias\\) NÃO são fonte de fatos; referências servem só como exemplo de "
         "estrutura e estilo. Não acesse a internet. Não altere 00-originais.\n"
-        "Determinação do Delegado (30/09/2026): no cabeçalho do relatório (campo Referência / dados do procedimento), use SOMENTE "
-        "o número do Inquérito Policial Eletrônico (IPe) e do Processo Judicial. NUNCA coloque número de BO nem número de IP local.\n"
+        "Determinação do investigador (25/11/2026): no campo Referência do cabeçalho do relatório, use SOMENTE o número CNJ do "
+        "processo judicial digital, conferido nos autos. O número do IPe, do BO e do IP local fica fora desse campo.\n"
         + (f"{prog}\n" if modo == "api" else f"Progresso: registre cada marco executando  {prog}  nos marcos: {marcos}.\n")
-        + (f"Observações do investigador: {job['observacoes']}\n" if job.get("observacoes") else "")
-        + f"Tarefa: {tarefa.format(id=id_)}\n" + fim
+        + (f"Observações do investigador: {job['observacoes']}\n" if job.get("observacoes") and job["acao"] != "fluxograma" else "")
+        + f"Tarefa: {tarefa.format(id=id_, **(params_fluxograma(ws, id_, job.get('observacoes')) if job['acao'] == 'fluxograma' else {}))}\n" + fim
         + ("\n" + prompt_etapa(job, ws, job["_etapa"]) if job.get("_etapa") else "")
     )
 
@@ -177,7 +212,7 @@ SAIDAS_CONSOLIDACAO = ("02-analise/ficha-caso.md", "02-analise/pessoas.csv",
 
 def plano_etapas(ws, job):
     """Etapas internas; completo/esteira preservam a cadeia de pedidos EC01."""
-    base = os.path.join(ws, "casos", job["caso"])
+    base = _pasta_caso(ws, job["caso"])
     plano = []
     def add(id_, tipo, titulo, saidas, **arg):
         plano.append(dict(id=id_, tipo=tipo, etapa=titulo, saidas=saidas, arg=arg, estado="pendente"))
@@ -233,7 +268,7 @@ def prompt_etapa(job, ws, etapa):
     if tipo in ("consolidacao", "redacao", "revisao", "ajuste"):
         if S_PDF not in sys.path: sys.path.insert(0, S_PDF)
         from ordens_servico import contexto_caso
-        contexto_os = contexto_caso(os.path.join(ws, "casos", job["caso"]))
+        contexto_os = contexto_caso(_pasta_caso(ws, job["caso"]))
     return (f"ETAPA EXCLUSIVA: {etapa['etapa']}. Execute SOMENTE esta etapa; a Central orquestra as demais.\n"
             + tarefa + "\nSaídas obrigatórias: " + ", ".join(etapa["saidas"]) +
             "\nNesta execução, confira e grave novamente TODAS as saídas obrigatórias, mesmo que já existam. "
@@ -367,6 +402,12 @@ class Plantao:
     # ---------------------------------------------------------------- pedidos
     def enfileirar(self, caso, acao, solicitante, observacoes="", preferido=None, consentimento=None, orcamento=None):
         if acao not in ACOES: raise ValueError("Ação de IA inválida.")
+        if acao == "fluxograma":
+            png = params_fluxograma(self.ws, caso, observacoes)["png"]
+            if os.path.exists(png): raise ValueError(f"O PNG já existe; informe um novo nome: {png}")
+            alvo = [x for x in self.agentes() if x["nome"] == preferido]
+            if not (alvo and alvo[0]["aprovado"] and alvo[0]["modo"] == "chat"):
+                raise ValueError("Pedido de fluxograma exige, como destino, uma sessão de chat aprovada de plantão.")
         if orcamento is not None:
             import executores_llm as EL
             if not isinstance(orcamento, dict) or any(k not in ("segundos", "tokens", "custo_usd") or
@@ -375,7 +416,14 @@ class Plantao:
         with self._c() as c:
             c.execute("BEGIN IMMEDIATE")
             self._encerrar_orfaos(c)
-            if c.execute("SELECT 1 FROM pedidos WHERE caso=? AND estado IN ('pendente','executando')", (caso,)).fetchone():
+            # o fluxograma é pedido auxiliar do redator: o novo pedido substitui o anterior do mesmo caso
+            # (o redator que o fez já desistiu ou foi interrompido) e não disputa vaga com as demais ações
+            if acao == "fluxograma":
+                c.execute("UPDATE pedidos SET cancelar=1, estado=CASE WHEN estado='pendente' THEN 'cancelada' ELSE estado END, "
+                          "etapa='substituído por novo pedido', fim=CASE WHEN estado='pendente' THEN ? ELSE fim END "
+                          "WHERE caso=? AND acao='fluxograma' AND estado IN ('pendente','executando')", (agora(), caso))
+            if c.execute("SELECT 1 FROM pedidos WHERE caso=? AND estado IN ('pendente','executando') AND "
+                         + ("acao='fluxograma' AND cancelar=0" if acao == "fluxograma" else "acao<>'fluxograma'"), (caso,)).fetchone():
                 c.execute("ROLLBACK"); raise ValueError("Já existe uma tarefa de IA em andamento para este caso.")
             etapas = ("analisar", "financeiro", "relatorio", "revisar") if acao in ("completo", "esteira") else (acao,)
             grupo, anterior, pid, ids = "fluxo-" + uuid.uuid4().hex[:10], None, None, []
@@ -410,7 +458,13 @@ class Plantao:
         Pedido com chamada externa sem resultado registrado nunca volta à fila: vai para o operador conferir.
         Retorna os pedidos alterados, para o registro de fluxos ser alinhado depois do commit."""
         tocados = []
-        for p in c.execute("SELECT p.id, p.tentativas, a.modo, a.visto_em FROM pedidos p LEFT JOIN agentes a ON a.nome=p.agente "
+        # FL05: fluxograma pendente há mais de 15 min não é mais aguardado pelo redator (o 'pedir' dura no máximo ~9 min)
+        limite = (datetime.datetime.now() - datetime.timedelta(minutes=15)).isoformat(timespec="seconds")
+        for r in c.execute("SELECT id FROM pedidos WHERE acao='fluxograma' AND estado='pendente' AND criado_em < ?", (limite,)).fetchall():
+            c.execute("UPDATE pedidos SET cancelar=1, estado='cancelada', etapa='expirado: o redator não aguarda mais', fim=? "
+                      "WHERE id=?", (agora(), r["id"]))
+            tocados.append(r["id"])
+        for p in c.execute("SELECT p.id, p.acao, p.tentativas, p.cancelar, a.modo, a.visto_em FROM pedidos p LEFT JOIN agentes a ON a.nome=p.agente "
                            "WHERE p.estado='executando'").fetchall():
             if time.time() - _ts(p["visto_em"]) <= SILENCIO_MAX.get(p["modo"] or "auto", 60): continue
             tocados.append(p["id"])
@@ -420,8 +474,15 @@ class Plantao:
                 c.execute("UPDATE pedidos SET estado='erro', erro=?, fim=? WHERE id=?",
                           ("O agente parou de responder depois de iniciar uma chamada externa sem resultado registrado "
                            "(resultado incerto): conferir no provedor antes de repetir.", agora(), p["id"]))
+            elif p["cancelar"]:
+                c.execute("UPDATE pedidos SET estado='cancelada', etapa='cancelada após interrupção do agente', fim=? WHERE id=?",
+                          (agora(), p["id"]))
             elif p["tentativas"] >= TENTATIVAS_MAX:
                 c.execute("UPDATE pedidos SET estado='erro', erro='O agente parou de responder (tentativas esgotadas).', fim=? "
+                          "WHERE id=?", (agora(), p["id"]))
+            elif p["acao"] == "fluxograma":
+                # sem fila livre para o fluxograma: o redator que pediu segue para a alternativa (subagente ou gerador local)
+                c.execute("UPDATE pedidos SET estado='erro', erro='O agente parou de responder durante o fluxograma.', fim=? "
                           "WHERE id=?", (agora(), p["id"]))
             else:
                 # volta à fila liberado para qualquer agente (inclusive se estava direcionado ao que parou)
@@ -451,10 +512,15 @@ class Plantao:
             c.execute("BEGIN IMMEDIATE")
             try:
                 recolhidos.extend(self._recolher_abandonados(c))
+                # quem volta a pedir trabalho abandonou o pedido que a Central cancelou: encerra-o para o agente não ficar preso
+                for r in c.execute("SELECT id FROM pedidos WHERE agente=? AND estado='executando' AND cancelar=1", (nome,)).fetchall():
+                    c.execute("UPDATE pedidos SET estado='cancelada', etapa='cancelado; agente voltou ao plantão', fim=? WHERE id=?",
+                              (agora(), r["id"]))
+                    recolhidos.append(r["id"])
                 a = c.execute("SELECT aprovado FROM agentes WHERE nome=?", (nome,)).fetchone()
                 ocupado = c.execute("SELECT 1 FROM pedidos WHERE estado='executando' AND agente=?", (nome,)).fetchone()
                 if not a or not a["aprovado"] or ocupado: c.execute("COMMIT"); return None
-                p = c.execute("SELECT * FROM pedidos WHERE estado='pendente' AND cancelar=0 AND (depende_de IS NULL OR EXISTS (SELECT 1 FROM pedidos d WHERE d.id=pedidos.depende_de AND d.estado='concluida')) AND (preferido IS NULL OR preferido=?) "
+                p = c.execute("SELECT * FROM pedidos WHERE estado='pendente' AND cancelar=0 AND (depende_de IS NULL OR EXISTS (SELECT 1 FROM pedidos d WHERE d.id=pedidos.depende_de AND d.estado='concluida')) AND ((preferido IS NULL AND acao<>'fluxograma') OR preferido=?) "
                               "ORDER BY (preferido IS NULL), criado_em LIMIT 1", (nome,)).fetchone()
                 if not p: c.execute("COMMIT"); return None
                 c.execute("UPDATE pedidos SET estado='executando', agente=?, tentativas=tentativas+1, iniciado_em=?, progresso=1, "
@@ -522,6 +588,12 @@ class Plantao:
                           "WHERE grupo=? AND estado='pendente'", (agora(), p["grupo"]))
         self._espelhar(pid)
         return True
+
+    def redirecionar(self, pid, nome):
+        """Pedido ainda pendente passa a ser direcionado a outro agente (FL05: Codex não pegou → Antigravity)."""
+        with self._c() as c:
+            return bool(c.execute("UPDATE pedidos SET preferido=?, etapa=? WHERE id=? AND estado='pendente' AND cancelar=0",
+                                  (nome, f"direcionado a {nome}", pid)).rowcount)
 
     def pedidos(self, horas=24):
         limite = (datetime.datetime.now() - datetime.timedelta(hours=horas)).isoformat()
@@ -684,7 +756,7 @@ def executar_pedido(pl, job, nome, tipo):
     """Sessões independentes, checkpoints persistentes e verificação de cada saída."""
     plano = pl.etapas(job["id"]) or plano_etapas(pl.ws, job)
     if job["acao"] == "relatorio" and not any(e["tipo"] == "consolidacao" for e in plano):
-        base = os.path.join(pl.ws, "casos", job["caso"])
+        base = _pasta_caso(pl.ws, job["caso"])
         if not all(os.path.isfile(os.path.join(base, s)) and os.path.getsize(os.path.join(base, s))
                    for s in SAIDAS_CONSOLIDACAO):
             plano = plano_etapas(pl.ws, dict(job, acao="analisar")) + plano
@@ -699,7 +771,7 @@ def executar_pedido(pl, job, nome, tipo):
     pl.gravar_etapas(job["id"], plano)
     trava = threading.Lock()
     def arquivos(e):
-        return [os.path.join(pl.ws, "casos", job["caso"], s) for s in e["saidas"]]
+        return [os.path.join(_pasta_caso(pl.ws, job["caso"]), s) for s in e["saidas"]]
     def metadata(p):
         if not os.path.isfile(p): return None
         s = os.stat(p)
@@ -708,7 +780,7 @@ def executar_pedido(pl, job, nome, tipo):
         if e["estado"] == "concluida" and all(os.path.isfile(p) and os.path.getsize(p) for p in arquivos(e)): return
         if not pl.progresso(job["id"], nome, etapa=e["etapa"]): raise RuntimeError("Cancelado pela Central.")
         if e["tipo"] == "ajuste":
-            rev = os.path.join(pl.ws, "casos", job["caso"], "03-relatorios", f"revisao-v{e['arg']['versao']:02d}.md")
+            rev = os.path.join(_pasta_caso(pl.ws, job["caso"]), "03-relatorios", f"revisao-v{e['arg']['versao']:02d}.md")
             with open(rev, encoding="utf-8") as f: texto = f.read()
             m = re.search(r"Resultado:\s*\d+ sustentadas\s*·\s*(\d+) parciais\s*·\s*(\d+) não localizadas\s*·\s*(\d+) contraditórias", texto)
             if m and all(int(n) == 0 for n in m.groups()):
@@ -777,41 +849,22 @@ def _executar_sessao(pl, job, nome, tipo):
         return EL.executar_com_fallback(ws, prov, tentar, dest)
     import executores_llm as EL
     if tipo in TIPOS_CLI_AUTO: EL.validar_consentimento(job, "cli:" + tipo)
+    from execucao_isolada import validar_executor
+    validar_executor(tipo)
+    if tipo == "claude":
+        from execucao_isolada import executar_claude
+        return executar_claude(pl, job, nome)
     orcamento = EL.OrcamentoIA(ws, job, pl)
     orcamento.verificar_cli(inicio=True)
     prompt = montar_prompt(job, ws, "auto")
-    dlog = os.path.join(ws, "casos", id_, "ia-logs"); os.makedirs(dlog, exist_ok=True)
+    dlog = os.path.join(_pasta_caso(ws, id_), "ia-logs"); os.makedirs(dlog, exist_ok=True)
     log = os.path.join(dlog, f"{datetime.datetime.now():%Y%m%d-%H%M%S-%f}-{job['id']}-{acao}-{tipo}.jsonl")
     ultima = os.path.join(dlog, f"{os.path.basename(log)}.resposta.txt")
-    pfile = os.path.join(ws, "casos", id_, "ia-progresso.json")
+    pfile = os.path.join(_pasta_caso(ws, id_), "ia-progresso.json")
     if job.get("_etapa", {}).get("tipo") == "blocos":
-        pfile = os.path.join(ws, "casos", id_, "ia-progresso-" + job["_etapa"]["id"] + ".json")
+        pfile = os.path.join(_pasta_caso(ws, id_), "ia-progresso-" + job["_etapa"]["id"] + ".json")
     if os.path.exists(pfile): os.remove(pfile)
-    if tipo == "claude":
-        cmd = [claude_exe(), "-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
-               "--allowedTools", "Read", "Write", "Edit", "Glob", "Grep", "Skill", "Task", "TodoWrite",
-               "Bash(python *)", "Bash(python.exe *)", "PowerShell(python *)", "PowerShell(python.exe *)",
-               "--disallowedTools", "WebFetch", "WebSearch", "--strict-mcp-config"]
-    elif tipo == "codex":
-        # sandbox workspace-write: comandos escrevem só no workspace e sem rede
-        cmd = [codex_exe(), "exec", "-C", ws, "-s", "workspace-write", "--skip-git-repo-check", "--json", "-o", ultima, prompt]
-    elif tipo == "gemini":
-        import shutil
-        exe = shutil.which("gemini")
-        if not exe: raise RuntimeError("Gemini CLI não encontrado.")
-        cmd = [exe, "-p", prompt, "--approval-mode=yolo", "--output-format", "stream-json"]
-    elif tipo == "copilot":
-        import shutil
-        exe = shutil.which("copilot")
-        if not exe: raise RuntimeError("GitHub Copilot CLI não encontrado.")
-        modelo = ""
-        try:
-            with open(os.path.join(ws, "config", "chaves_llm.json"), encoding="utf-8") as f:
-                modelo = ((json.load(f).get("copilot") or {}).get("modelo") or "").strip()
-        except (OSError, ValueError, TypeError): pass
-        cmd = [exe, "-p", prompt, "--allow-tool=read,write,shell", "--deny-tool=url"]
-        if modelo: cmd += ["--model", modelo]
-    elif tipo == "simulado":   # somente testes automatizados (CPJ_PLANTAO_SIMULADO=1)
+    if tipo == "simulado":   # somente testes automatizados (CPJ_PLANTAO_SIMULADO=1)
         cmd = [sys.executable, "-c", os.environ.get("CPJ_PLANTAO_SIMULADO_CMD", "import time; time.sleep(2); print('{\"type\": \"result\", \"subtype\": \"success\", \"result\": \"ok\"}')")]
     else:
         raise RuntimeError(f"Tipo {tipo} sem modo automático.")
@@ -886,7 +939,7 @@ def _executar_sessao(pl, job, nome, tipo):
 
 def snapshot_entregas(ws, id_):
     """Metadados dos derivados antes de executar: arquivos antigos não provam uma entrega nova."""
-    base = os.path.join(ws, "casos", id_)
+    base = _pasta_caso(ws, id_)
     anteriores = {}
     for pasta in ("02-analise", "03-relatorios"):
         d = os.path.join(base, pasta)
@@ -899,13 +952,23 @@ def snapshot_entregas(ws, id_):
     return anteriores
 
 
-def pos_processar(ws, id_, acao, anteriores=None):
+def pos_processar(ws, id_, acao, anteriores=None, pedido=None):
     """Garantia: DOCX da minuta mais recente e reindexação — não depende do agente."""
     extra = {}
+    if acao == "fluxograma":     # FL05: só confere o PNG; o DOCX é do redator, que pediu a figura
+        png = params_fluxograma(ws, id_, (pedido or {}).get("observacoes"))["png"]
+        try:
+            from PIL import Image
+            with Image.open(png) as im:
+                formato = im.format; im.load()          # load() decodifica tudo: arquivo truncado ou corrompido falha aqui
+        except Exception: formato = None
+        if formato != "PNG":
+            raise ValueError(f"Fluxograma não entregue: PNG ausente ou inválido em {png}")
+        return {"png": png}
     if acao in ("relatorio", "completo", "esteira"):
         sys.path.insert(0, AQUI)
         from tarefas import gerar_docx
-        d = os.path.join(ws, "casos", id_, "03-relatorios")
+        d = os.path.join(_pasta_caso(ws, id_), "03-relatorios")
         mins = sorted((f for f in os.listdir(d) if re.match(r"minuta-v\d+\.md$", f)), key=lambda f: int(re.findall(r"\d+", f)[0])) \
             if os.path.isdir(d) else []
         if mins:
@@ -916,7 +979,7 @@ def pos_processar(ws, id_, acao, anteriores=None):
             extra = {"minuta": m, "docx": os.path.basename(docx)}
         else:
             raise RuntimeError("Relatório não entregue: nenhuma minuta encontrada em 03-relatorios.")
-    base = os.path.join(ws, "casos", id_)
+    base = _pasta_caso(ws, id_)
     esperados = {"analisar": ["02-analise/ficha-caso.md", "02-analise/pessoas.csv"],
                  "financeiro": ["02-analise/fluxo-financeiro.md", "02-analise/fluxo-financeiro.csv"]}.get(acao, [])
     if acao in ("relatorio", "completo", "esteira"):

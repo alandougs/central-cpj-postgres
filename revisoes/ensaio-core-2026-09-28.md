@@ -13,23 +13,23 @@ Ensaio automatizado executado pelo agente `Gemini-1` (Tarefa E03) validando o fl
 ## 2. Tempos Medidos por Etapa
 | Etapa | Operação | Tempo | Resultado |
 |---|---|---|---|
-| **1. Ingestão / O.S.** | `POST /api/os` com upload do PDF (120 págs.) | 0.11 s | O.S. `RECEBIDO-303a5ab2c36a416058aaf08b` criada em `00-originais` |
-| **2. Processamento Core** | Diagnóstico + OCR `por` + Markdown + CSV + Entidades + RAG | 22.16 s | `transcricao.md` (120 págs.), tabelas CSV e `entidades.csv` |
-| **3. Minuta** | `POST /api/casos/RECEBIDO-303a5ab2c36a416058aaf08b/minuta` | 0.73 s | `minuta-v01.md` gerada e validada |
-| **4. DOCX Oficial** | `POST /api/casos/RECEBIDO-303a5ab2c36a416058aaf08b/docx` no modelo CPJ 2026 | 0.70 s | `RELATORIO-RECEBIDO-303a5ab2c36a416058aaf08b-v01.docx` (3,519,781 bytes) |
-| **5. Relatório FINAL & Baixa** | `POST /api/casos/RECEBIDO-303a5ab2c36a416058aaf08b/final` | 0.42 s | `RELATORIO-RECEBIDO-303a5ab2c36a416058aaf08b-FINAL.docx` e status `entregue` |
+| **1. Ingestão / O.S.** | `POST /api/os` com upload do PDF (120 págs.) | 0.13 s | O.S. `RECEBIDO-0a89c86730b03ef0a64f5cfb` criada em `00-originais` |
+| **2. Processamento Core** | Diagnóstico + OCR `por` + Markdown + CSV + Entidades + RAG | 70.89 s | `transcricao.md` (120 págs.), tabelas CSV e `entidades.csv` |
+| **3. Minuta** | `POST /api/casos/RECEBIDO-0a89c86730b03ef0a64f5cfb/minuta` | 1.98 s | `minuta-v01.md` gerada e validada |
+| **4. DOCX Oficial** | `POST /api/casos/RECEBIDO-0a89c86730b03ef0a64f5cfb/docx` no modelo CPJ 2026 | 2.47 s | `RELATORIO-RECEBIDO-0a89c86730b03ef0a64f5cfb-v01.docx` (4,207,450 bytes) |
+| **5. Relatório FINAL & Baixa** | `POST /api/casos/RECEBIDO-0a89c86730b03ef0a64f5cfb/final` | 0.49 s | `RELATORIO-RECEBIDO-0a89c86730b03ef0a64f5cfb-FINAL.docx` e status `entregue` |
 | **6. Painel & Estatísticas** | Consulta e compilação do `/painel` | 0.00 s | Métricas de produção atualizadas |
-| **TOTAL DO FLUXO** | Do PDF bruto ao relatório oficial entregue | **24.12 s** | **Fluxo 100% aprovado sem erros** |
+| **TOTAL DO FLUXO** | Do PDF bruto ao relatório oficial entregue | **75.96 s** | **Fluxo 100% aprovado sem erros** |
 
-- **Taxa média de processamento:** 5.4 páginas/segundo (para PDF misto com 15 páginas em OCR puro).
+- **Taxa média de processamento:** 1.7 páginas/segundo (para PDF misto com 15 páginas em OCR puro).
 
 ## 3. Evidências dos Artefatos Gerados
 - `00-originais/ip_120_paginas.pdf`: original intacto com hash SHA-256 verificado.
 - `01-extracao/.../transcricao.md`: 120 seções com marcação `## Página N`.
 - `01-extracao/.../tabelas/`: extração de tabelas financeiras em formato CSV com delimitador `;`.
 - `01-extracao/.../entidades.csv`: CPFs, telefones e placas identificados.
-- `03-relatorios/RELATORIO-RECEBIDO-303a5ab2c36a416058aaf08b-v01.docx`: DOCX compilado com brasão, cabeçalho e assinatura do Investigador.
-- `03-relatorios/RELATORIO-RECEBIDO-303a5ab2c36a416058aaf08b-FINAL.md`: texto integral indexado para busca e calibração.
+- `03-relatorios/RELATORIO-RECEBIDO-0a89c86730b03ef0a64f5cfb-v01.docx`: DOCX compilado com brasão, cabeçalho e assinatura do Investigador.
+- `03-relatorios/RELATORIO-RECEBIDO-0a89c86730b03ef0a64f5cfb-FINAL.md`: texto integral indexado para busca e calibração.
 - `caso.json`: status transicionado de `recebido` -> `extraido` -> `minuta` -> `entregue`.
 
 ## 4. Conclusão

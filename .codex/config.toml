@@ -1,6 +1,16 @@
 # MCPs de desenvolvimento da Central CPJ (escopo do projeto).
 # Regras de uso em AGENTS.md, seção "Ferramentas de desenvolvimento".
 
+[agents.gerador-imagens]
+description = "Gera ilustrações genéricas ou fictícias sob demanda e devolve o caminho do PNG."
+config_file = "agents/gerador-imagens.toml"
+
+[mcp_servers.cpj-imagens]
+command = "./.venv/Scripts/python.exe"
+args = ["-B", "ferramentas/gerar-imagem.py", "--mcp"]
+tool_timeout_sec = 620
+default_tools_approval_mode = "prompt"
+
 [mcp_servers.playwright]
 command = "cmd"
 args = ["/c", "npx", "-y", "@playwright/mcp@latest", "--browser", "msedge"]

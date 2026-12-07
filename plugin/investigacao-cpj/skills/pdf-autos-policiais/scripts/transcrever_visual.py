@@ -5,6 +5,9 @@ import json
 from pathlib import Path
 import tempfile
 import os
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import estado_extracao as estado
 
 
 def caminho(pasta, relativo):
@@ -16,7 +19,7 @@ def caminho(pasta, relativo):
 
 def ler_json(pasta, nome):
     p = caminho(pasta, nome)
-    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    return estado.ler(pasta, nome)
 
 
 def paginas_pendentes(pasta):
@@ -69,7 +72,9 @@ def assinatura_checkpoints(pasta):
     raiz = caminho(pasta, ".checkpoint")
     h = hashlib.sha256()
     for p in sorted(raiz.glob("*.json")):
-        if p.name != "meta.json" and not (p.name.startswith("p") and p.name[1:5].isdigit()): continue
+        if estado.arquivo(pasta).exists():
+            if p.name != "estado.json": continue
+        elif p.name != "meta.json" and not (p.name.startswith("p") and p.name[1:5].isdigit()): continue
         seguro = caminho(pasta, ".checkpoint/" + p.name)
         h.update(p.name.encode()); h.update(seguro.read_bytes())
     return h.hexdigest()
@@ -95,11 +100,16 @@ def png_pagina(pasta, numero, original=None):
     return dados
 
 
-def transcrever(pasta, executor, original=None, progresso=None, paginas=None):
+def transcrever(pasta, executor, original=None, progresso=None, paginas=None, dupla=False):
+    """`dupla=True` (MQ11): duas leituras independentes pelo MESMO executor, números comparados por script (dupla_leitura.py);
+    a decisão vai no cabeçalho do arquivo e o extrator mantém `conferir` o que não for confirmado."""
     paginas = paginas_pendentes(pasta) if paginas is None else paginas
     total = ler_json(pasta, "relatorio_extracao.json").get("paginas", 0)
     if any(type(n) is not int or not 1 <= n <= total for n in paginas): raise ValueError("Página inválida.")
+    if dupla:
+        import dupla_leitura
     gravadas, existentes = [], []
+    decisoes = {"confirmadas": [], "divergentes": [], "sem_confirmacao": []}
     for i, n in enumerate(paginas):
         p = caminho(pasta, f"transcricoes_visuais/p{n:04d}.md")
         if p.exists():
@@ -107,11 +117,16 @@ def transcrever(pasta, executor, original=None, progresso=None, paginas=None):
             continue
         dados = png_pagina(pasta, n, original)
         if progresso: progresso(i, len(paginas), n)
-        r = executor(dados)
+        r = dupla_leitura.ler_dupla(dados, executor) if dupla else executor(dados)
         texto = r.get("texto")
         if not isinstance(texto, str) or not texto.strip(): raise RuntimeError("Provedor não retornou transcrição.")
+        marca = ""
+        if dupla:
+            decisao = r["dupla"]["decisao"]
+            decisoes[{"confirmada": "confirmadas", "divergente": "divergentes"}.get(decisao, "sem_confirmacao")].append(n)
+            marca = f"; {dupla_leitura.rotulo(decisao)}; 2ª imagem sha256 {r['dupla']['png2_sha256']}"
         cab = (f"<!-- origem: API visual {r['provedor']}/{r['modelo']}; página {n}; "
-               f"PNG sha256 {hashlib.sha256(dados).hexdigest()}; {datetime.datetime.now().isoformat(timespec='seconds')} -->\n"
+               f"PNG sha256 {hashlib.sha256(dados).hexdigest()}; {datetime.datetime.now().isoformat(timespec='seconds')}{marca} -->\n"
                "[CONFERIR — TRANSCRIÇÃO VISUAL POR IA; DÍGITOS INCERTOS DEVEM SER ?]\n\n")
         p.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=".visual-", dir=p.parent)
@@ -122,4 +137,7 @@ def transcrever(pasta, executor, original=None, progresso=None, paginas=None):
             except FileExistsError: existentes.append(n)
             else: gravadas.append(n)
         finally: os.unlink(tmp)
-    return {"gravadas": gravadas, "existentes": existentes, "paginas": len(paginas)}
+    saida = {"gravadas": gravadas, "existentes": existentes, "paginas": len(paginas)}
+    if dupla:
+        saida["dupla"] = decisoes
+    return saida

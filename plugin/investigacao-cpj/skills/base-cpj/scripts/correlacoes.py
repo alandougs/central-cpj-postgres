@@ -25,6 +25,13 @@ if AQUI not in sys.path:
 
 import geo_local as GEO  # noqa: E402
 
+
+def _pasta_caso(ws, cid):
+    """PE01 (mesmo contrato de caso.caminho): casos\\<ID> ou, com baixa, casos\\<ID>-entregue."""
+    base = os.path.join(ws, "casos", cid)
+    entregue = base + "-entregue"
+    return entregue if not os.path.isdir(base) and os.path.isdir(entregue) else base
+
 REGRA_VERSAO = "etapa1-1.0"
 TIPOS_PERMITIDOS = ("CPF", "CNPJ", "CHAVE_PIX", "CONTA", "TELEFONE", "EMAIL", "PLACA")
 ESTADOS_VALIDOS = ("ativo", "fixado", "descartado")
@@ -723,7 +730,7 @@ def _coletar_ocorrencias_casos(ws, con, info_procedimentos):
 
     # 2) Leitura complementar direta de 02-analise/fluxo-financeiro.csv de cada caso (suporta ';' e ',')
     for cid in info_procedimentos:
-        ff_path = os.path.join(ws, "casos", cid, "02-analise", "fluxo-financeiro.csv")
+        ff_path = os.path.join(_pasta_caso(ws, cid), "02-analise", "fluxo-financeiro.csv")
         for idx_l, row_ff in enumerate(_ler_csv_flex(ff_path), 1):
             pag_ff = row_ff.get("fonte_pag") or row_ff.get("pagina")
             fls_ff = row_ff.get("fls")
@@ -1169,7 +1176,7 @@ def _calcular_assinatura_fontes_ws(ws, casos_meta):
         cid = str(c.get("id") or "")
         if not cid:
             continue
-        pasta = os.path.join(ws, "casos", cid)
+        pasta = _pasta_caso(ws, cid)
         for sub in ("caso.json", "02-analise/pessoas.csv", "02-analise/fluxo-financeiro.csv"):
             p = os.path.join(pasta, sub)
             if os.path.exists(p):
@@ -1205,7 +1212,7 @@ def verificar_desatualizado(ws, con=None):
                     continue
                 pj = os.path.join(casos_dir, d, "caso.json")
                 if os.path.exists(pj):
-                    casos_meta.append({"id": d})
+                    casos_meta.append({"id": d[:-len("-entregue")] if d.endswith("-entregue") else d})
         hash_atual = _calcular_assinatura_fontes_ws(ws, casos_meta)
         if hash_idx != hash_atual:
             return True, "arquivos_caso_modificados"
@@ -1424,7 +1431,7 @@ def atualizar_indice(ws, con, casos_meta):
 
     # Mesclar colunas extras de 02-analise/pessoas.csv (ex.: lat, lon, contexto_coordenada, endereco_empresa, fls, paginas)
     for cid_p, lista_p in por_caso_p.items():
-        pc_path = os.path.join(ws, "casos", cid_p, "02-analise", "pessoas.csv")
+        pc_path = os.path.join(_pasta_caso(ws, cid_p), "02-analise", "pessoas.csv")
         linhas_csv = _ler_csv_flex(pc_path)
         if linhas_csv:
             for i_row, rp in enumerate(lista_p):

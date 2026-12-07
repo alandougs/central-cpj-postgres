@@ -9,7 +9,7 @@ let grSelectedEdge=null;
 
 let grIsPanning=false, grStartPan={x:0,y:0}, grMouseDownPos={x:0,y:0};
 
-let grAnimId=null, grEnergy=1.0, grInitialized=false;
+let grAnimId=null, grInitialized=false;
 let grCarga=0, grEstado="pronto", grErro="";
 let grAjustarAoEstabilizar=false;
 let grPaginaContexto=null,grMaisEmCurso=false,grPaginaErro="",grPaginaOperacao=0;
@@ -57,8 +57,13 @@ function grHashID(value){let h=2166136261;for(let i=0;i<value.length;i++){h^=val
 function grChavesVista(){return{dominio:$("#gr-caso")?.value||"",vista:JSON.stringify([$("#gr-caso")?.value||"",($("#gr-busca")?.value||"").trim().toLowerCase()])}}
 function grGuardarVista(){
   if(grVistaChave===null)return;
+  if(!grSimulando&&grTopologiaPendente!==null){  // cálculo parou sem ser abortado: o layout vale como assentado
+    const v=grVistas.get(grVistaChave);if(v)grVistas.set(grVistaChave,{...v,topologia:grTopologiaPendente,assentada:true});
+    grTopologiaPendente=null;for(const n of grNodes)delete n.grProvisorio;
+  }
   let pos=grPosicoes.get(grDominioChave);if(!pos)grPosicoes.set(grDominioChave,pos=new Map());
-  for(const n of grNodes)pos.set(n.id,{x:n.x,y:n.y,vx:n.vx,vy:n.vy,fixo:!!n.fixo});
+  // Durante o cálculo, nó novo ainda não tem posição final e o fixo dos já posicionados é só um pino temporário.
+  for(const n of grNodes){if(n.grProvisorio)continue;pos.set(n.id,{x:n.x,y:n.y,vx:n.vx,vy:n.vy,fixo:!!n.fixo&&!grSoltos.includes(n)})}
   const anterior=grVistas.get(grVistaChave)||{};
   grVistas.set(grVistaChave,{...anterior,zoom:grZoom,panX:grPanX,panY:grPanY,selecao:grSelectedNode?.id||null,aresta:typeof grSelectedEdge!=="undefined"&&grSelectedEdge?grChaveAresta(grSelectedEdge):null,
     centro:{...grCentro},simulando:grSimulando,ticks:grTicks,quietTicks:grQuietTicks,estado:grLayoutEstado});
@@ -82,7 +87,6 @@ function grVisibilidadeMudou(){
   if(!grEstaVisivel()){if(grAnimId!==null)cancelAnimationFrame(grAnimId);grAnimId=null;return}
   if(grSimulando||grDrawDirty)grStartLoop();
 }
-function grReaquecer(){grEnergy=1;grSimulando=true;grTicks=0;grQuietTicks=0;grLayoutEstado="movendo";grPedirDesenho()}
 function grDentro(x,y,pad,b){return x+pad>=b.x0&&x-pad<=b.x1&&y+pad>=b.y0&&y-pad<=b.y1}
 function grMedirRotulo(ctx,texto,fonte){const chave=fonte+"|"+texto;if(!grRotulosMedidas.has(chave)){ctx.font=fonte;grRotulosMedidas.set(chave,ctx.measureText(texto).width)}return grRotulosMedidas.get(chave)}
 
@@ -282,12 +286,13 @@ async function carregarGrafo(){
   }catch(x){
     if(carga!==grCarga)return;
     grDados={nos:[],arestas:[]};grNodes=[];grEdges=[];grNodeMap.clear();grVisCache=null;grInvalidarEspaco();
-    grSimulando=false;grEnergy=0;if(grAnimId!==null)cancelAnimationFrame(grAnimId);grAnimId=null;
+    if(grSimulando)grAbortarLayout();if(grAnimId!==null)cancelAnimationFrame(grAnimId);grAnimId=null;
     grEstado="erro";grErro=x.message;grInspecionarNo(null);grDesenhar();
   }
 }
 
 function grMontarGrafo(){
+  if(grSimulando)grAbortarLayout();
   grGuardarVista();grResizeCanvas();
   const chaves=grChavesVista(),vista=grVistas.get(chaves.vista),pos=grPosicoes.get(chaves.dominio)||new Map();
   grVistaChave=chaves.vista;grDominioChave=chaves.dominio;
@@ -313,14 +318,46 @@ function grMontarGrafo(){
   grVisCache=null;grInvalidarEspaco();grHoveredNode=null;grDraggingNode=null;
   grSelectedNode=vista?.selecao?grNodeMap.get(vista.selecao)||null:null;
   if(typeof grSelectedEdge!=="undefined")grSelectedEdge=vista?.aresta?grEdges.find(e=>grChaveAresta(e)===vista.aresta)||null:null;
-  if(vista){grZoom=vista.zoom;grPanX=vista.panX;grPanY=vista.panY}else grResetView();
   const mudou=!vista||vista.topologia!==topologia;
-  grSimulando=mudou||vista?.simulando===true;
-  grTicks=mudou?0:vista.ticks;grQuietTicks=mudou?0:vista.quietTicks;
-  grLayoutEstado=grSimulando?"movendo":vista?.estado||"parado";grEnergy=grSimulando?1:0;
-  grAjustarAoEstabilizar=!vista;
-  grVistas.set(grVistaChave,{...vista,topologia,selecao:vista?.selecao||null,aresta:vista?.aresta||null});
+  if(vista){grZoom=vista.zoom;grPanX=vista.panX;grPanY=vista.panY}
+  grAjustarAoEstabilizar=!vista||vista.assentada===false;
+  // A topologia só vale como "assentada" quando o cálculo termina (grConcluirLayout); recarga no meio recalcula.
+  grTopologiaPendente=topologia;
+  grVistas.set(grVistaChave,{...vista,topologia:mudou?null:topologia,assentada:mudou?false:vista.assentada!==false,selecao:vista?.selecao||null,aresta:vista?.aresta||null});
+  if(mudou)grAssentarLayout(grNodes.filter(n=>pos.has(n.id)));
+  else{grSimulando=false;grAjustarAoEstabilizar=false;grTicks=vista.ticks;grQuietTicks=vista.quietTicks;grLayoutEstado=vista.estado||"parado"}
   grDrawDirty=true;grStartLoop();
+}
+
+// GF10: o layout é calculado uma vez e exibido parado. Nós que já tinham posição ficam onde estavam;
+// só os novos são acomodados. Grafo grande é calculado em fatias por quadro, sem desenhar o meio do caminho.
+const GR_FATIA_MS=12;
+let grSoltos=[],grTopologiaPendente=null;
+function grAssentarLayout(presos){
+  const ja=new Set(presos);for(const n of grNodes)if(!ja.has(n))n.grProvisorio=true;
+  grSoltos=presos.filter(n=>!n.fixo);for(const n of grSoltos)n.fixo=true;
+  grTicks=0;grQuietTicks=0;grSimulando=true;grLayoutEstado="organizando";
+  grAvancarLayout();
+}
+// Cálculo interrompido por nova montagem/falha: solta os pinos temporários e NÃO marca a topologia como assentada.
+function grAbortarLayout(){
+  for(const n of grSoltos)n.fixo=false;grSoltos=[];for(const n of grNodes){n.vx=0;n.vy=0}
+  grSimulando=false;grTopologiaPendente=null;grLayoutEstado="parado";grInvalidarEspaco();
+}
+function grAvancarLayout(){
+  const agora=()=>typeof performance!=="undefined"?performance.now():0,fim=agora()+GR_FATIA_MS;
+  do{const move=grTickPhysics();grTicks++;grQuietTicks=move<.04&&grMovimentoMax<.12&&!grDraggingNode?grQuietTicks+1:0}
+  while(grQuietTicks<GR_QUIET_TICKS&&grTicks<GR_MAX_TICKS&&agora()<fim);
+  if(grQuietTicks>=GR_QUIET_TICKS||grTicks>=GR_MAX_TICKS)grConcluirLayout(grQuietTicks>=GR_QUIET_TICKS?"estavel":"limite");
+}
+function grConcluirLayout(estado){
+  for(const n of grSoltos)n.fixo=false;grSoltos=[];for(const n of grNodes){n.vx=0;n.vy=0;delete n.grProvisorio}
+  const vista=grVistas.get(grVistaChave);
+  if(vista&&grTopologiaPendente!==null)grVistas.set(grVistaChave,{...vista,topologia:grTopologiaPendente,assentada:true});
+  grTopologiaPendente=null;
+  grSimulando=false;grLayoutEstado=estado;grInvalidarEspaco();if(grVisCache)grVisCache.estado=null;
+  if(grAjustarAoEstabilizar){grAjustarAoEstabilizar=false;grResetView()}
+  grDrawDirty=true;
 }
 
 function grTickPhysics(){
@@ -356,6 +393,10 @@ function grTickPhysics(){
 function grDesenhar(opcoes){
   const cv=$("#cv-grafo");if(!cv)return;if(!grSize)grResizeCanvas();
   const ctx=cv.getContext("2d"),{width:w,height:h,dpr}=grSize;
+  if(grSimulando){
+    ctx.save();ctx.scale(dpr,dpr);ctx.fillStyle="#080e1a";ctx.fillRect(0,0,w,h);ctx.restore();grDrawDirty=false;
+    const status=$("#gr-status");if(status)status.textContent="Organizando o grafo…";return;
+  }
   const vis=grVisiveis(),projecao=grProjetar(),b={x0:-grPanX/grZoom,y0:-grPanY/grZoom,x1:(w-grPanX)/grZoom,y1:(h-grPanY)/grZoom};
   ctx.save();ctx.scale(dpr,dpr);ctx.fillStyle="#080e1a";ctx.fillRect(0,0,w,h);
   ctx.save();ctx.translate(grPanX,grPanY);ctx.scale(grZoom,grZoom);
@@ -403,18 +444,10 @@ function grDesenhar(opcoes){
 
 function grStartLoop(){
   if(!grEstaVisivel())return;
-  if(!grSimulando&&grEnergy>.04){grSimulando=true;grTicks=0;grQuietTicks=0;grLayoutEstado="movendo"}
   if(grAnimId!==null||(!grSimulando&&!grDrawDirty))return;
   function step(){
     grAnimId=null;if(!grEstaVisivel())return;
-    if(grSimulando){
-      const move=grTickPhysics();grTicks++;grQuietTicks=move<.04&&grMovimentoMax<.12&&!grDraggingNode?grQuietTicks+1:0;
-      grDrawDirty=true;
-      if(grQuietTicks>=GR_QUIET_TICKS||grTicks>=GR_MAX_TICKS&&!grDraggingNode){
-        grSimulando=false;grEnergy=0;grLayoutEstado=grQuietTicks>=GR_QUIET_TICKS?"estavel":"limite";
-        if(grAjustarAoEstabilizar){grAjustarAoEstabilizar=false;grResetView()}
-      }
-    }
+    if(grSimulando)grAvancarLayout();
     if(grDrawDirty)grDesenhar();
     if(grSimulando||grDrawDirty)grAnimId=requestAnimationFrame(step);
   }
@@ -705,17 +738,18 @@ function grInitEvents(){
     grPanX=mx-(mx-grPanX)*(zoom/grZoom);grPanY=my-(my-grPanY)*(zoom/grZoom);grZoom=zoom;grPedirDesenho();
   },{passive:false});
   cv.addEventListener("mousedown",e=>{
+    if(grSimulando)return;  // canvas em branco enquanto organiza: nada para arrastar ou inspecionar
     grAjustarAoEstabilizar=false;grMouseDownPos={x:e.clientX,y:e.clientY};
     const pt=grScreenToWorld(e.clientX,e.clientY),n=grFindNodeAt(pt.x,pt.y);
     if(n?.grGrupo){grInspecionarGrupo(n);return}
-    if(n){grDraggingNode=n;grReaquecer()}else{grIsPanning=true;grStartPan={x:e.clientX-grPanX,y:e.clientY-grPanY}}
+    if(n)grDraggingNode=n;else{grIsPanning=true;grStartPan={x:e.clientX-grPanX,y:e.clientY-grPanY}}
   });
   window.addEventListener("mousemove",e=>{
     if(grDraggingNode){
       const pt=grScreenToWorld(e.clientX,e.clientY);grDraggingNode.x=pt.x;grDraggingNode.y=pt.y;grDraggingNode.vx=0;grDraggingNode.vy=0;
       grInvalidarEspaco();grPedirDesenho();
     }else if(grIsPanning){grPanX=e.clientX-grStartPan.x;grPanY=e.clientY-grStartPan.y;grPedirDesenho()}
-    else{
+    else if(!grSimulando){
       const rect=cv.getBoundingClientRect(),dentro=e.clientX>=rect.left&&e.clientX<=rect.right&&e.clientY>=rect.top&&e.clientY<=rect.bottom;
       const pt=dentro?grScreenToWorld(e.clientX,e.clientY):null,n=pt?grFindNodeAt(pt.x,pt.y):null;
       if(n!==grHoveredNode){grHoveredNode=n;cv.style.cursor=n?"pointer":"grab";grPedirDesenho()}
@@ -732,7 +766,7 @@ function grInitEvents(){
     grDraggingNode=null;grIsPanning=false;grPedirDesenho();
   });
   cv.addEventListener("dblclick",()=>{grAjustarAoEstabilizar=false;grResetView()});
-  ["#gf-caso","#gf-pessoa","#gf-conta","#gf-doc","#gf-tel","#gf-outros"].forEach(id=>{const el=$(id);if(el)el.onchange=()=>{grVisCache=null;grInvalidarEspaco();grReaquecer()}});
+  ["#gf-caso","#gf-pessoa","#gf-conta","#gf-doc","#gf-tel","#gf-outros"].forEach(id=>{const el=$(id);if(el)el.onchange=()=>{grVisCache=null;grInvalidarEspaco();grPedirDesenho()}});
   if($("#b-gr-buscar"))$("#b-gr-buscar").onclick=()=>carregarGrafo();
   if($("#gr-busca"))$("#gr-busca").onkeydown=e=>{if(e.key==="Enter")carregarGrafo()};
   if($("#gr-caso"))$("#gr-caso").onchange=()=>carregarGrafo();

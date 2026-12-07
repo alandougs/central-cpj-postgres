@@ -32,7 +32,6 @@ Item 'Bibliotecas (requirements.txt)' {
 Item 'Tesseract' { foreach ($d in 'C:\Program Files\Tesseract-OCR','C:\Program Files\PDF24\tesseract') { if (Test-Path "$d\tesseract.exe") { $d; break } } } 'instale Tesseract (UB-Mannheim.TesseractOCR via winget)'
 Item 'OCR portugues' { if (Test-Path (Join-Path $W 'ferramentas\tessdata\por.traineddata')) { 'ferramentas\tessdata\por.traineddata' } } 'baixe tessdata_best/por.traineddata para ferramentas\tessdata'
 Item 'Modelo DOCX' { $m = Get-ChildItem (Join-Path $W 'modelos\*.docx') -ErrorAction Stop | Select-Object -First 1; if ($m) { $m.Name } } 'coloque o modelo do relatorio em modelos\'
-Item 'Delegado padrao' { $d = (Get-Content (Join-Path $W 'modelos\dados-padrao.json') -Raw -Encoding UTF8 | ConvertFrom-Json).delegado_padrao; if ($d) { $d } } 'preencha delegado_padrao em modelos\dados-padrao.json'
 Item 'Git' { (git --version) } 'winget install Git.Git'
 Item 'Plugin' {
     $cli = $null

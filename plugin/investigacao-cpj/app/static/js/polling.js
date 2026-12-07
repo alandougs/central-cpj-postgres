@@ -50,6 +50,10 @@ async function ciclo(){
  const atual=()=>geracao===polling.geracao&&login===S.usuario?.login&&!document.hidden;
  const rodada=(async()=>{
   try{
+   if($("#inicio").classList.contains("on")&&pode("casos")){
+    const pendencias=await lerAtualizacao("/api/pendencias");if(!atual())return;
+    if($("#inicio").classList.contains("on"))await carregarInicio(pendencias);
+   }
    const ts=await consultarTarefas();if(!atual())return;
    await atualizarTarefas(ts);if(!atual())return;
    if($("#nova").classList.contains("on")||$("#inicio").classList.contains("on")||polling.ocrAtivo){const fila=await atualizarFila();if(fila)polling.ocrAtivo=fila.trabalhos.some(t=>["processando","na_fila"].includes(t.status))}

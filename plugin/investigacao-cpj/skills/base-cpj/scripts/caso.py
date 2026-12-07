@@ -16,7 +16,7 @@ Baixa na produção (status entregue), com origem registrada em caso.json["baixa
   - automatica-pasta: arquivo com "FINAL" no nome em 03-relatorios\\ (docx/pdf/md), detectado pelo indexar.py
   - central: botão "Dar baixa" na Central CPJ · agente: /entregar · manual: caso.py status <ID> entregue
 """
-import argparse, contextlib, datetime, json, os, re, shutil, threading, time, uuid
+import argparse, contextlib, datetime, json, os, re, shutil, sys, threading, time, uuid
 
 def ws_padrao():
     """Workspace CPJ: CPJ_WORKSPACE > 1ª pasta acima deste script com casos/ e modelos/ > cwd com casos/ > erro."""
@@ -73,8 +73,9 @@ def _get_casos_ativos():
 
 class ReentrantFileLock:
     def __init__(self, id_, timeout=10.0):
-        self.id_ = id_
-        self.pasta = caminho(id_)
+        caminho(id_)  # valida o ID
+        self.id_ = id_ = id_da_pasta(id_)
+        self.pasta = None  # resolvida em __enter__: a pasta pode ter sido renomeada enquanto se esperava
         self.timeout = timeout
         self.lock_file = None
         with _locks_guard:
@@ -94,6 +95,7 @@ class ReentrantFileLock:
         tempo_restante = max(0.01, self.timeout - (time.monotonic() - t0))
         fim = time.monotonic() + tempo_restante
         try:
+            self.pasta = caminho(self.id_)
             os.makedirs(self.pasta, exist_ok=True)
             lock_path = os.path.join(self.pasta, ".caso.lock")
             self.lock_file = open(lock_path, "a+b")
@@ -142,6 +144,17 @@ class ReentrantFileLock:
                 finally:
                     self.lock_file.close()
                     self.lock_file = None
+            # Renomeia a pasta (PE01) só com a trava do arquivo fechada e antes de liberar as threads.
+            with _locks_guard:
+                pendente = self.id_ in _pastas_pendentes
+            if pendente:
+                try:
+                    res = _alinhar_pasta(self.id_)[0]
+                except Exception:
+                    res = "pendente"
+                if res != "pendente":
+                    with _locks_guard:
+                        _pastas_pendentes.discard(self.id_)
         else:
             casos[self.id_] = depth
         self.rlock.release()
@@ -209,10 +222,100 @@ def id_de_os(os_num):
     return f"OS-{s}" if s else "SEMOS-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
 
 
+SUFIXO_ENTREGUE = "-entregue"  # determinação do operador, 24/11/2026 (PE01)
+
+
+def id_da_pasta(nome):
+    """Nome da pasta do caso -> ID ('OS-1-2026-entregue' -> 'OS-1-2026')."""
+    nome = nome or ""
+    return nome[:-len(SUFIXO_ENTREGUE)] if nome.endswith(SUFIXO_ENTREGUE) else nome
+
+
 def caminho(id_):
+    """Pasta real do caso: casos\\<ID> ou, com baixa, casos\\<ID>-entregue. Sem pasta, casos\\<ID> (caso novo)."""
     if id_ in (".", "..") or not re.fullmatch(r"[\w.\-]+", id_ or "", flags=re.A):
         raise ValueError("ID inválido: use letras, números, ponto, hífen ou sublinhado.")
-    return os.path.join(CASOS, id_)
+    id_ = id_da_pasta(id_)
+    base = os.path.join(CASOS, id_)
+    entregue = base + SUFIXO_ENTREGUE
+    if not os.path.isdir(base) and os.path.isdir(entregue):
+        return entregue
+    return base
+
+
+_pastas_pendentes = set()
+
+
+def _pasta_desejada(id_, status_):
+    base = os.path.join(CASOS, id_da_pasta(id_))
+    return base + SUFIXO_ENTREGUE if status_ == "entregue" else base
+
+
+def _marcar_pasta(id_, status_):
+    """Marca o caso para renomear a pasta quando a trava mais externa for liberada."""
+    if os.path.normcase(caminho(id_)) != os.path.normcase(_pasta_desejada(id_, status_)):
+        with _locks_guard:
+            _pastas_pendentes.add(id_da_pasta(id_))
+
+
+def _alinhar_pasta(id_, simular=False):
+    """Renomeia a pasta conforme o status em caso.json. Nunca levanta exceção.
+    Resultado: 'ok' | 'simulada' | 'renomeada' | 'pendente' | 'conflito' | 'sem-caso'."""
+    id_ = id_da_pasta(id_)
+    atual = caminho(id_)
+    try:
+        with open(os.path.join(atual, "caso.json"), encoding="utf-8") as f:
+            st = json.load(f).get("status")
+    except (OSError, ValueError):
+        return "sem-caso", atual, atual
+    destino = _pasta_desejada(id_, st)
+    if os.path.normcase(atual) == os.path.normcase(destino):
+        return "ok", atual, destino
+    if os.path.exists(destino):
+        return "conflito", atual, destino
+    if simular:
+        return "simulada", atual, destino
+    for tentativa in range(3):
+        try:
+            os.rename(atual, destino)
+            return "renomeada", atual, destino
+        except OSError:
+            if tentativa < 2:
+                time.sleep(0.05 * (tentativa + 1))
+    return "pendente", atual, destino
+
+
+def sincronizar_pastas(simular=False):
+    """Alinha o nome de todas as pastas ao status (baixa = sufixo -entregue).
+    Devolve só os casos divergentes: [{'id', 'de', 'para', 'resultado'}]."""
+    out = []
+    if not os.path.isdir(CASOS): return out
+    vistos = set()
+    for d in sorted(os.listdir(CASOS)):
+        if d.startswith("_") or not os.path.exists(os.path.join(CASOS, d, "caso.json")): continue
+        id_ = id_da_pasta(d)
+        if id_ in vistos: continue
+        vistos.add(id_)
+        base, ent = os.path.join(CASOS, id_), os.path.join(CASOS, id_) + SUFIXO_ENTREGUE
+        if os.path.isdir(base) and os.path.isdir(ent):
+            out.append({"id": id_, "de": base, "para": ent, "resultado": "conflito"})
+            continue
+        res, de, para = _alinhar_pasta(id_, simular=True)
+        if res == "ok" or res == "sem-caso": continue
+        if not simular and res == "simulada":
+            try:
+                with trava(id_, timeout=2.0):
+                    pass
+            except ConcorrenciaErro:
+                out.append({"id": id_, "de": de, "para": para, "resultado": "pendente"})
+                continue
+            res = _alinhar_pasta(id_)[0]  # a saída da trava pode já ter renomeado a pendente
+            if res == "ok": res = "renomeada"
+        out.append({"id": id_, "de": de, "para": para, "resultado": res})
+        if res in ("renomeada", "ok"):
+            with _locks_guard:
+                _pastas_pendentes.discard(id_)
+    return out
 
 
 def existe(id_): return os.path.exists(os.path.join(caminho(id_), "caso.json"))
@@ -275,6 +378,7 @@ def salvar(c, revisao_esperada=None):
             with contextlib.suppress(OSError):
                 os.remove(tmp)
         c.update(revisao=dados["revisao"], atualizado_em=dados["atualizado_em"])
+        _marcar_pasta(c["id"], dados.get("status"))
         return c
 
 
@@ -297,7 +401,8 @@ def listar():
     if not os.path.isdir(CASOS): return out
     for d in sorted(os.listdir(CASOS)):
         if d.startswith("_") or not os.path.exists(os.path.join(CASOS, d, "caso.json")): continue
-        try: out.append(carregar(d))
+        if d.endswith(SUFIXO_ENTREGUE) and os.path.isdir(os.path.join(CASOS, id_da_pasta(d))): continue  # conflito
+        try: out.append(carregar(id_da_pasta(d)))
         except Exception: pass
     return out
 
@@ -339,7 +444,18 @@ def status(id_, st, data=None, origem=None, arquivo=None, revisao_esperada=None)
             c["baixa_ignorar"] = (c.get("baixa") or {}).get("arquivo")  # não refazer baixa automática pelo mesmo arquivo
             c["baixa"] = None; c["datas"]["entregue"] = None
         return c
-    return atualizar(id_, _mutar, revisao_esperada=revisao_esperada)
+    res = atualizar(id_, _mutar, revisao_esperada=revisao_esperada)
+    if st == "entregue":
+        try:
+            s_rel = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../relatorio-ip-fraude/scripts"))
+            if s_rel not in sys.path:
+                sys.path.insert(0, s_rel)
+            from medir_entrega import limpar_minutas_anteriores
+            with trava(id_):
+                limpar_minutas_anteriores(WS, id_)
+        except Exception:
+            pass
+    return res
 
 
 def finais(id_):
@@ -395,13 +511,22 @@ def set_campos(id_, pares, revisao_esperada=None):
     return atualizar(id_, lambda c: aplicar_campos(c, pares), revisao_esperada=revisao_esperada)
 
 
-def importar_ip(id_, rel_json):
+def importar_ip(id_, rel_json=None, *, relatorio=None, pasta=None):
     def _mutar(c):
-        with open(rel_json, encoding="utf-8") as f:
-            r = json.load(f)
+        if relatorio is None:
+            with open(rel_json, encoding="utf-8") as f:
+                r = json.load(f)
+        else:
+            r = relatorio
+        pasta_documento = pasta
+        if relatorio is None:
+            pasta_documento = os.path.basename(os.path.dirname(rel_json))
+            if pasta_documento == ".checkpoint" and "relatorio" in r:
+                r = r["relatorio"]
+                pasta_documento = os.path.basename(os.path.dirname(os.path.dirname(rel_json)))
         doc = {"arquivo": r.get("arquivo"), "paginas": r.get("paginas"), "sha256": r.get("sha256_original"),
                "metodos": r.get("metodos", {}), "pendentes": len(r.get("pendentes_transcricao_visual", [])),
-               "conferir": len(r.get("conferir_visualmente", [])), "pasta": os.path.basename(os.path.dirname(rel_json))}
+               "conferir": len(r.get("conferir_visualmente", [])), "pasta": pasta_documento}
         c["documentos"] = [d for d in c.get("documentos", []) if d.get("arquivo") != doc["arquivo"]] + [doc]
         met = {}
         for d in c["documentos"]:
@@ -465,6 +590,9 @@ if __name__ == "__main__":
     s.add_argument("--data"); s.add_argument("--versoes", type=int); s.add_argument("--paginas", type=int)
     s = sub.add_parser("ver"); s.add_argument("id")
     s = sub.add_parser("listar"); s.add_argument("--status")
+    s = sub.add_parser("pasta", help="imprime a pasta real do caso (com ou sem -entregue)"); s.add_argument("id")
+    s = sub.add_parser("sincronizar-pastas", help="alinha o sufixo -entregue das pastas ao status")
+    s.add_argument("--simular", action="store_true")
     a = ap.parse_args()
     try:
         if a.cmd == "novo":
@@ -488,5 +616,13 @@ if __name__ == "__main__":
             for c in listar():
                 if a.status and c.get("status") != a.status: continue
                 print(f"{c['id']:<22} {c.get('status',''):<11} {c.get('modalidade') or '':<18} BO {c.get('bo','')}  IP {c.get('inquerito','')}")
+        elif a.cmd == "pasta":
+            print(caminho(a.id))
+        elif a.cmd == "sincronizar-pastas":
+            res = sincronizar_pastas(simular=a.simular)
+            for r in res:
+                print(f"{r['id']:<22} {r['resultado']:<10} {os.path.basename(r['de'])} -> {os.path.basename(r['para'])}")
+            print(f"{len(res)} pasta(s) divergente(s)" + (" (simulação)" if a.simular else ""))
+            if any(r["resultado"] in ("pendente", "conflito") for r in res): raise SystemExit(1)
     except (ValueError, FileNotFoundError, FileExistsError) as e:
         raise SystemExit(f"ERRO: {e}")

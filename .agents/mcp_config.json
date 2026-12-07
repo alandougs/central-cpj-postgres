@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "cpj-imagens": {
+      "command": "./.venv/Scripts/python.exe",
+      "args": ["-B", "ferramentas/gerar-imagem.py", "--mcp"],
+      "timeoutSeconds": 620
+    }
+  }
+}

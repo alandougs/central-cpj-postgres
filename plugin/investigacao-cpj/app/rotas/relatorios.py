@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -98,14 +99,7 @@ def api_minuta(id_):
             "janeiro", "fevereiro", "março", "abril", "maio", "junho",
             "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"
         ]
-        inq = str(c.get("inquerito") or c.get("ipe") or "").strip()
         proc = str(c.get("processo") or "").strip()
-        num_ipe = re.sub(
-            r"^(?:inquérito\s*policial\s*eletr[ôo]nico|inquerito\s*policial\s*eletr[oô]nico|inquérito\s*policial|inquerito\s*policial|inquérito|inquerito|ipe|ip)\s*(?:n[º°o.]*\s*)?",
-            "",
-            inq,
-            flags=re.I,
-        ).strip()
         num_proc = re.sub(
             r"^(?:processo\s*judicial|processo)\s*(?:n[º°o.]*\s*)?",
             "",
@@ -113,9 +107,16 @@ def api_minuta(id_):
             flags=re.I,
         ).strip()
 
-        parte_ipe = f"IPe nº {num_ipe}" if num_ipe else "IPe nº [PENDENTE]"
-        parte_proc = f"Processo nº {num_proc}" if num_proc else "Processo nº [PENDENTE]"
-        referencia_montada = f"{parte_ipe} / {parte_proc}"
+        # Determinação de 25/11/2026 (regra 15 de AGENTS.md): a Referência traz só o número CNJ do processo.
+        # Os seis grupos do número, com ou sem a pontuação e com espaço só entre os grupos; nenhum dígito colado
+        # antes ou depois, para não cortar número maior nem fundir dois números soltos.
+        cnj = list(dict.fromkeys(re.findall(
+            r"(?<!\d)(\d{7})\s*-?\s*(\d{2})\s*\.?\s*(\d{4})\s*\.?\s*(\d)\s*\.?\s*(\d{2})\s*\.?\s*(\d{4})(?!\d)", num_proc)))
+        if len(cnj) == 1:
+            referencia_montada = "{}-{}.{}.{}.{}.{}".format(*cnj[0])
+        else:
+            # sem número CNJ, ou com mais de um: fica como consta, para o redator e o gate decidirem
+            referencia_montada = num_proc or "[PENDENTE]"
 
         gen = str(c.get("delegado_genero") or "").strip().upper()[:1]
         del_nome = dp.get("delegado_padrao") or c.get("requisitante") or c.get("delegado") or ""
@@ -232,6 +233,7 @@ def api_minuta_salvar(id_):
         except RuntimeError as e:
             out["erro_docx"] = str(e)
     auditar("minuta_salva", f"{id_}/{nome}")
+    threading.Thread(target=tarefas.indexar, daemon=True).start()
     return jsonify(out)
 
 
@@ -246,6 +248,7 @@ def api_docx(id_):
     except RuntimeError as e:
         return jsonify({"erro": str(e)}), 400
     auditar("docx_gerado", f"{id_}/{out['docx']}")
+    threading.Thread(target=tarefas.indexar, daemon=True).start()
     return jsonify(out)
 
 
@@ -260,7 +263,37 @@ def api_pdf(id_):
     except RuntimeError as e:
         return jsonify({"erro": str(e)}), 400
     auditar("pdf_gerado", f"{id_}/{out['pdf']}")
+    threading.Thread(target=tarefas.indexar, daemon=True).start()
     return jsonify(out)
+
+
+@bp_relatorios.post("/api/casos/<id_>/prontidao")
+@requer("trabalho")
+def api_prontidao_avaliar(id_):
+    """MQ14: reavalia a prontidão (gate em modo entrega, conferência inversa, O.S., revisão e DOCX) e grava 02-analise/prontidao.md."""
+    from tarefas import avaliar_prontidao
+    try:
+        r = avaliar_prontidao(WS, id_)
+    except (ValueError, OSError, subprocess.TimeoutExpired) as e:
+        return jsonify({"erro": str(e)[:300]}), 400
+    auditar("prontidao_avaliada", f"{id_}/{r['status']}")
+    return jsonify(r)
+
+
+@bp_relatorios.get("/api/casos/<id_>/prontidao")
+@requer("casos")
+def api_prontidao(id_):
+    """Última prontidão gravada (sem reavaliar); 404 se ainda não avaliada."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", id_ or ""):
+        return jsonify({"erro": "Caso inválido."}), 400
+    p = os.path.join(C.caminho(id_), "02-analise", "prontidao.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            return jsonify(json.load(f))
+    except FileNotFoundError:
+        return jsonify({"status": None, "erro": "Prontidão ainda não avaliada."}), 404
+    except (OSError, ValueError):
+        return jsonify({"erro": "Prontidão ilegível; reavalie."}), 400
 
 
 def conferir_minuta_gate(id_, minuta_nome):
@@ -359,6 +392,11 @@ def _conferir_minuta_gate(id_, minuta_nome):
 @bp_relatorios.post("/api/casos/<id_>/final")
 @requer("trabalho")
 def api_final(id_):
+    with C.trava(id_):
+        return _api_final(id_)
+
+
+def _api_final(id_):
     """Define um DOCX como relatório FINAL (gera também o .md para calibração/RAG) e dá baixa."""
     dados = request.get_json(silent=True) or {}
     nome = os.path.basename(dados.get("docx") or "")
@@ -367,7 +405,9 @@ def api_final(id_):
     if not nome.endswith(".docx") or not os.path.exists(p):
         return jsonify({"erro": "DOCX não encontrado."}), 400
 
-    forcar = bool(dados.get("forcar", False))
+    forcar = dados.get("forcar", False)
+    if type(forcar) is not bool:
+        return jsonify({"erro": "forcar deve ser verdadeiro ou falso."}), 400
     justificativa = str(dados.get("justificativa") or "").strip()
     if forcar and len(justificativa) < 15:
         return jsonify({"erro": "Justificativa obrigatória (mínimo 15 caracteres) para forçar entrega com ressalva."}), 400
@@ -392,6 +432,37 @@ def api_final(id_):
                     break
         else:
             minuta_nome = ultima_minuta(id_)
+
+    try:
+        from tarefas import _confinado
+        _confinado(WS, p)
+        with open(p, "rb") as f:
+            snapshot_docx = f.read()
+        sha_docx = hashlib.sha256(snapshot_docx).hexdigest()
+        caminho_minuta = os.path.join(d, minuta_nome) if minuta_nome else None
+        sha_minuta_inicial = ""
+        if caminho_minuta:
+            _confinado(WS, caminho_minuta)
+            with open(caminho_minuta, "rb") as f:
+                sha_minuta_inicial = hashlib.sha256(f.read()).hexdigest()
+        vinculos = C.carregar(id_).get("vinculos_docx", [])
+        from vinculos_docx import verificar
+        vinculado = isinstance(vinculos, list) and any(isinstance(v, dict) and v.get("minuta") == minuta_nome
+            and v.get("docx") == nome and v.get("sha256_minuta") == sha_minuta_inicial
+            and v.get("sha256_docx") == sha_docx and verificar(WS, v, id_) for v in vinculos)
+    except (OSError, ValueError):
+        return jsonify({"erro": "Não foi possível identificar os arquivos do relatório."}), 400
+
+    def bloquear_artefato(codigo, detalhe):
+        achado = {"nivel": "BLOQUEIA", "codigo": codigo, "linha": 1, "dado": "", "detalhe": detalhe}
+        return jsonify(ok=False, bloqueado=True, bloqueios=1, achados=[achado], conferencia=[achado],
+                       mensagem=detalhe, artefato={"docx": nome, "sha256_docx": sha_docx,
+                                                  "exige_aceite_docx": codigo == "DOCX_SEM_VINCULO"}), 409
+
+    # Um aceite genérico da minuta não comprova a revisão dos bytes editados no Word.
+    aceite_docx = forcar and dados.get("confirmar_docx_sha256") == sha_docx
+    if not vinculado and not aceite_docx:
+        return bloquear_artefato("DOCX_SEM_VINCULO", "O DOCX não corresponde à minuta gerada ou não possui vínculo verificável. Gere o DOCX novamente ou confira este arquivo e confirme sua entrega com ressalva específica.")
 
     if not minuta_nome:
         if not forcar:
@@ -426,8 +497,31 @@ def api_final(id_):
             }), 409
 
     final = os.path.join(d, f"RELATORIO-{id_}-FINAL.docx")
-    if os.path.abspath(p) != os.path.abspath(final):
-        shutil.copyfile(p, final)
+    temporario = None
+    try:
+        # A trava protege escritores CPJ; os hashes detectam edições externas do Word.
+        with open(p, "rb") as f:
+            if hashlib.sha256(f.read()).hexdigest() != sha_docx:
+                raise ValueError("DOCX alterado.")
+        if caminho_minuta:
+            with open(caminho_minuta, "rb") as f:
+                if hashlib.sha256(f.read()).hexdigest() != sha_minuta_inicial or sha_minuta != sha_minuta_inicial:
+                    raise ValueError("Minuta alterada.")
+        _confinado(WS, final)
+        with tempfile.NamedTemporaryFile(mode="wb", dir=d, prefix=".final-", suffix=".tmp", delete=False) as f:
+            temporario = f.name
+            f.write(snapshot_docx)
+            f.flush()
+            os.fsync(f.fileno())
+        # Publica os bytes já identificados, sem reler o DOCX mutável para copiar.
+        os.replace(temporario, final)
+        temporario = None
+    except (OSError, ValueError):
+        return bloquear_artefato("VERSAO_ALTERADA", "Minuta ou DOCX mudou durante a conferência; confira novamente.")
+    finally:
+        if temporario is not None:
+            try: os.unlink(temporario)
+            except OSError: pass
     try:
         texto = RF.extrair_texto(final)
         c = C.carregar(id_)
@@ -438,11 +532,15 @@ def api_final(id_):
     except Exception:
         pass
     c = C.status(id_, "entregue", origem="central", arquivo=os.path.basename(final))
+    def _identificar_baixa(caso_dict):
+        caso_dict["baixa"].update(sha256_docx=sha_docx, sha256_minuta=sha_minuta_inicial,
+                                  docx_vinculado=vinculado)
+        if forcar and justificativa:
+            caso_dict["baixa"]["ressalva"] = justificativa
+            if not vinculado:
+                caso_dict["baixa"]["aceite_docx_sha256"] = sha_docx
+    c = C.atualizar(id_, _identificar_baixa)
     if forcar and justificativa:
-        def _set_ressalva(caso_dict):
-            if "baixa" in caso_dict:
-                caso_dict["baixa"]["ressalva"] = justificativa
-        c = C.atualizar(id_, _set_ressalva)
         auditar("relatorio_final_ressalva", f"{id_}/{nome}: {justificativa}" + (f" [minuta sha256 {sha_minuta[:16]}]" if sha_minuta else ""))
     else:
         auditar("relatorio_final", f"{id_}/{nome}" + (f" [minuta sha256 {sha_minuta[:16]}]" if sha_minuta else ""))
@@ -452,6 +550,15 @@ def api_final(id_):
     criador = c.get("criado_por")
     if criador and auth.obter(criador):
         shutil.copyfile(final, os.path.join(pasta_usuario(criador), "relatorios", f"RELATORIO-{id_}-FINAL.docx"))
+    try:
+        app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        s_rel = os.path.join(os.path.dirname(app_dir), "skills", "relatorio-ip-fraude", "scripts")
+        if s_rel not in sys.path:
+            sys.path.insert(0, s_rel)
+        from medir_entrega import limpar_minutas_anteriores
+        limpar_minutas_anteriores(WS, id_)
+    except Exception:
+        pass
     threading.Thread(target=tarefas.indexar, daemon=True).start()
     resp = {"ok": True, "final": os.path.basename(final)}
     if forcar and justificativa:

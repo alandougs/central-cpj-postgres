@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Indexa o workspace CPJ: base consolidada de casos (estatística) + índice RAG local (SQLite FTS5).
 
-Uso:  indexar.py [--tudo]        (--tudo reindexa mesmo arquivos sem alteração)
+Uso:  indexar.py [--tudo] [--sem-baixa]
+      --tudo reindexa mesmo arquivos sem alteração
+      --sem-baixa permite manutenção do índice sem dar baixa automática nos casos
 
 Saídas:
   producao\\base.json, producao\\base.csv   — uma linha por caso (a partir de casos\\*\\caso.json)
@@ -17,6 +19,8 @@ Indexa (incremental, por SHA-256 do arquivo):
 Tudo local; nenhum dado sai do computador.
 """
 import argparse, csv, glob, hashlib, json, os, re, sqlite3, datetime
+import sys
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../../pdf-autos-policiais/scripts")))
 
 def ws_padrao():
     """Workspace CPJ: CPJ_WORKSPACE > 1ª pasta acima deste script com casos/ e modelos/ > cwd com casos/ > erro."""
@@ -36,25 +40,51 @@ def ws_padrao():
 
 
 WS = ws_padrao()
+from estado_extracao import ler as ler_estado_extracao  # noqa: E402
 CASOS = os.path.join(WS, "casos"); PROD = os.path.join(WS, "producao"); RAGD = os.path.join(WS, "rag")
 JANELA, SOBREPOE = 2500, 250
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--tudo", action="store_true")
 ap.add_argument("--so-base", action="store_true", help="Atualiza somente base.json e base.csv sem reindexar RAG")
+ap.add_argument("--sem-baixa", action="store_true", help="Manutenção: indexa sem dar baixa automática por relatório FINAL")
+ap.add_argument("--embeddings", action="store_true", help="Gera os vetores da busca híbrida nos trechos que ainda não têm")
+ap.add_argument("--reembeddings", action="store_true", help="Regera os vetores de todos os trechos (troca de modelo)")
 a = ap.parse_args()
 os.makedirs(PROD, exist_ok=True); os.makedirs(RAGD, exist_ok=True)
 
-# ------------------------------------------------------------ baixa automática (relatório FINAL na pasta)
+# ------------------------------------------------------------ baixa automática e limpeza de minutas anteriores (PDF final)
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_s_rel = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../relatorio-ip-fraude/scripts"))
+if _s_rel not in sys.path:
+    sys.path.insert(0, _s_rel)
 import caso as C  # noqa: E402
-for d in (sorted(os.listdir(CASOS)) if os.path.isdir(CASOS) else []):
-    if d.startswith("_") or not os.path.exists(os.path.join(CASOS, d, "caso.json")): continue
-    try:
-        if C.baixa_automatica(d): print(f"Baixa automática: {d} (relatório FINAL encontrado em 03-relatorios)")
-    except Exception as e:
-        print(f"AVISO: baixa automática de {d} falhou: {e}")
+try:
+    from medir_entrega import limpar_minutas_anteriores  # noqa: E402
+except Exception:
+    limpar_minutas_anteriores = None
+try:  # PE01: pasta com baixa = <ID>-entregue; repete renomeações que ficaram pendentes
+    for r_pasta in C.sincronizar_pastas():
+        print(f"Pasta do caso {r_pasta['id']}: {r_pasta['resultado']} "
+              f"({os.path.basename(r_pasta['de'])} -> {os.path.basename(r_pasta['para'])})")
+except Exception as e_pasta:
+    print(f"AVISO: sincronização das pastas dos casos falhou: {e_pasta}")
+if not a.sem_baixa:
+    for d in (sorted(os.listdir(CASOS)) if os.path.isdir(CASOS) else []):
+        if d.startswith("_") or not os.path.exists(os.path.join(CASOS, d, "caso.json")): continue
+        d = C.id_da_pasta(d)
+        try:
+            if C.baixa_automatica(d): print(f"Baixa automática: {d} (relatório FINAL encontrado em 03-relatorios)")
+        except Exception as e:
+            print(f"AVISO: baixa automática de {d} falhou: {e}")
+        if limpar_minutas_anteriores is not None:
+            try:
+                res_limp = limpar_minutas_anteriores(WS, d)
+                if res_limp.get("removidos"):
+                    print(f"Minutas anteriores removidas ({d}): {', '.join(res_limp['removidos'])} (preservada: {res_limp.get('preservada')})")
+            except Exception as e_limp:
+                print(f"AVISO: limpeza de minutas anteriores de {d} falhou: {e_limp}")
 
 
 # ------------------------------------------------------------ base de casos
@@ -128,9 +158,12 @@ CREATE INDEX IF NOT EXISTS ix_ent_caso ON entidades(caso);
 """)
 
 
-for col, tipo_col in (("autor", "TEXT"), ("peso", "INTEGER")):
+for col, tipo_col in (("autor", "TEXT"), ("peso", "INTEGER"), ("embedding", "BLOB")):
     try: db.execute(f"ALTER TABLE trechos ADD COLUMN {col} {tipo_col}")
     except sqlite3.OperationalError: pass
+
+if "leitura_utf8_sig" not in {r[1] for r in db.execute("PRAGMA table_info(docs)")}:
+    db.execute("ALTER TABLE docs ADD COLUMN leitura_utf8_sig INTEGER NOT NULL DEFAULT 0")
 
 
 def sha(p):
@@ -149,7 +182,8 @@ def janelas(txt):
 
 
 def fls_de(txt):
-    m = re.search(r"\bfls?\.?\s*(\d{1,5})\b", txt, flags=re.I)
+    # Remissão no corpo não identifica a folha física da página transcrita.
+    m = re.search(r"^[ \t]*(?:fls?\.?|folha)\s*(\d{1,5})[ \t]*$", txt, flags=re.I | re.M)
     return m.group(1) if m else None
 
 
@@ -196,14 +230,18 @@ vistos, novos = set(), 0
 for p in alvos:
     rel = os.path.relpath(p, WS); vistos.add(rel)
     h = sha(p)
-    ant = db.execute("SELECT sha FROM docs WHERE arquivo=?", (rel,)).fetchone()
-    if ant and ant[0] == h and not a.tudo: continue
+    ant = db.execute("SELECT sha, leitura_utf8_sig FROM docs WHERE arquivo=?", (rel,)).fetchone()
+    if ant and ant[0] == h and not a.tudo:
+        if ant[1]: continue
+        # O SHA cru não muda com a correção da leitura: reparar só BOMs indexados antes dela.
+        with open(p, "rb") as fonte:
+            if fonte.read(3) != b"\xef\xbb\xbf": continue
     partes_rel = rel.split(os.sep)
-    caso = partes_rel[1] if partes_rel[0] == "casos" else None
+    caso = C.id_da_pasta(partes_rel[1]) if partes_rel[0] == "casos" else None
     c = casos.get(caso, {}) if caso else {}
     tipo = tipo_de(rel)
     db.execute("DELETE FROM trechos WHERE arquivo=?", (rel,))
-    txt = open(p, encoding="utf-8", errors="replace").read()
+    txt = open(p, encoding="utf-8-sig", errors="replace").read()
     gerador = trechos_transcricao(txt) if tipo == "transcricao" else trechos_titulos(txt)
     autor = peso = None
     if tipo == "referencia":
@@ -214,7 +252,8 @@ for p in alvos:
         autor, peso = "(aprovado no sistema)", 4
     db.executemany("INSERT INTO trechos(arquivo,caso,tipo,pagina,fls,secao,texto,modalidade,natureza,autor,peso) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                    [(rel, caso, tipo, pg, fl, sec, t, c.get("modalidade"), c.get("natureza"), autor, peso) for pg, fl, sec, t in gerador])
-    db.execute("INSERT OR REPLACE INTO docs VALUES(?,?,?,?,?)", (rel, caso, tipo, h, datetime.datetime.now().isoformat(timespec="seconds")))
+    db.execute("INSERT OR REPLACE INTO docs(arquivo,caso,tipo,sha,indexado_em,leitura_utf8_sig) VALUES(?,?,?,?,?,1)",
+               (rel, caso, tipo, h, datetime.datetime.now().isoformat(timespec="seconds")))
     novos += 1
 
 for (rel,) in db.execute("SELECT arquivo FROM docs").fetchall():
@@ -243,6 +282,8 @@ def _banco(b):
 
 
 def conta_chave(banco, ag_conta):
+    import correlacoes as CORR
+    if not CORR.normalizar_banco(banco)[0] or CORR.contem_incerteza(ag_conta): return ""
     d = re.sub(r"\D", "", ag_conta or "")
     return f"{_banco(banco)}|{d}" if d else ""
 
@@ -259,6 +300,11 @@ def pix_chave(v):
 def norm(tipo, v):
     v = (v or "").strip()
     t = (tipo or "").upper()
+    import correlacoes as CORR
+    if CORR.contem_incerteza(v): return ""
+    if t == "CONTA":
+        ok, vn, _, _ = CORR.normalizar_identificador(t, v)
+        return vn if ok else ""
     if t == "CHAVE_PIX": return pix_chave(v)
     if t == "EMAIL": return v.lower()
     if t in ("CPF", "CNPJ", "TELEFONE", "CONTA", "AGENCIA") or re.fullmatch(r"[\d.\-/() ]+", v):
@@ -268,6 +314,7 @@ def norm(tipo, v):
 
 
 _hashes_fontes = {}
+_metadados_fontes = {}  # Somente metadados de proveniência; duração desta execução.
 
 
 def _texto_fonte(valor):
@@ -292,12 +339,17 @@ def _referencia_caso(caso, caminho):
     partes = caminho.strip().replace('\\', '/').split('/')
     if any(not p or p in ('.', '..') or re.search(r'[:\x00<>"|?*]', p) for p in partes):
         return None
-    if partes[:2] == ['casos', caso]:
+    if len(partes) > 1 and partes[0] == 'casos' and C.id_da_pasta(partes[1]) == caso:
         partes = partes[2:]
     if not partes:
         return None
-    base = os.path.join(CASOS, caso)
+    base = C.caminho(caso)
     return _relativo_seguro(os.path.join(base, *partes), base)
+
+
+def _pasta_rel(caso):
+    """'casos/<pasta real do caso>' (com ou sem -entregue), em barras normais."""
+    return os.path.relpath(C.caminho(caso), WS).replace('\\', '/')
 
 
 def _paginas_fonte(valor):
@@ -317,27 +369,31 @@ def evidencia_fonte(origem, caso, arquivo, localizador, *, documento=None, pagin
     original, meta = None, {}
     declarado = _texto_fonte(documento)
     pasta = None
-    if caso and derivado and derivado.startswith(f'casos/{caso}/01-extracao/'):
+    if caso and derivado and derivado.startswith(f'{_pasta_rel(caso)}/01-extracao/'):
         pasta = os.path.dirname(derivado)
     elif caso and declarado:
         candidato = declarado if declarado.replace('\\', '/').startswith('01-extracao/') else '01-extracao/' + declarado
         pasta = _referencia_caso(caso, candidato)
     if pasta:
-        caminho_meta = _referencia_caso(caso, os.path.relpath(os.path.join(WS, pasta, 'relatorio_extracao.json'), os.path.join(CASOS, caso)))
+        caminho_meta = _referencia_caso(caso, os.path.relpath(os.path.join(WS, pasta, 'relatorio_extracao.json'), C.caminho(caso)))
         if caminho_meta:
-            try:
-                with open(os.path.join(WS, caminho_meta), encoding='utf-8') as f:
-                    lido = json.load(f)
-                if isinstance(lido, dict):
-                    meta = lido
-            except (OSError, ValueError):
-                pass
+            if caminho_meta not in _metadados_fontes:
+                resumo = {}
+                try:
+                    lido = ler_estado_extracao(os.path.join(WS, pasta), 'relatorio_extracao.json')
+                    if isinstance(lido, dict):
+                        resumo = {k: lido[k] for k in ('arquivo', 'sha256_original', 'gerado_em') if k in lido}
+                except (OSError, ValueError):
+                    pass
+                # Cachear também vazio/erro; não reter páginas/textos do checkpoint.
+                _metadados_fontes[caminho_meta] = resumo
+            meta = _metadados_fontes[caminho_meta]
     nome_original = _texto_fonte(meta.get('arquivo')) or declarado
     if caso and nome_original:
         nome = nome_original.replace('\\', '/')
         if '/' not in nome:
             nome = '00-originais/' + nome if os.path.splitext(nome)[1] else ''
-        if nome.startswith(('00-originais/', f'casos/{caso}/00-originais/')):
+        if nome.startswith(('00-originais/', f'casos/{caso}/00-originais/', f'{_pasta_rel(caso)}/00-originais/')):
             original = _referencia_caso(caso, nome)
     if derivado not in _hashes_fontes:
         try:
@@ -360,8 +416,10 @@ def evidencia_fonte(origem, caso, arquivo, localizador, *, documento=None, pagin
 
 entidades_grafo = []
 db.execute("DELETE FROM entidades")
+from entidades import iter_candidatos  # noqa: E402
+
 for id_ in casos:
-    base = os.path.join(CASOS, id_)
+    base = C.caminho(id_)
     for ent in glob.glob(os.path.join(base, "01-extracao", "**", "entidades.csv"), recursive=True):
         for linha, r in enumerate(csv.DictReader(open(ent, encoding="utf-8-sig"), delimiter=";"), 2):
             if r.get("tipo") in ("DATA", "FLS", "VALOR"): continue
@@ -375,6 +433,28 @@ for id_ in casos:
                                         tipo='extracao_candidata', status_fonte=r.get('status'))
             entidades_grafo.append((id_, r.get('tipo'), r.get('valor'),
                                    norm(r.get('tipo'), r.get('valor')), evidencia))
+    # Extração atual: Markdown -> candidatos em SQLite, sem derivados CSV/JSON.
+    # CSV existente continua autoritativo para a compatibilidade por documento.
+    for md in glob.glob(os.path.join(base, "01-extracao", "**", "transcricao.md"), recursive=True):
+        if os.path.exists(os.path.join(os.path.dirname(md), "entidades.csv")):
+            continue
+        arq = os.path.relpath(md, WS)
+        documento = os.path.relpath(os.path.dirname(md), os.path.join(base, "01-extracao"))
+        with open(md, encoding="utf-8-sig") as fonte_md:
+            for r in iter_candidatos(fonte_md.read()):
+                tipo, valor = r['tipo'], r['valor']
+                if tipo in ('DATA', 'FLS', 'VALOR'):
+                    continue
+                vn = norm(tipo, valor)
+                if not vn:
+                    continue
+                pg, linha = r['pagina_pdf'], r['linha']
+                db.execute("INSERT INTO entidades VALUES(?,?,?,?,?,?,?)",
+                           (id_, tipo, valor, vn, pg, arq, r['trecho']))
+                evidencia = evidencia_fonte('caso', id_, arq, f'{arq} pág. {pg}; linha {linha}',
+                                            documento=documento, paginas=pg, trecho=r['trecho'], linha=linha,
+                                            tipo='extracao_candidata', status_fonte=r['status'])
+                entidades_grafo.append((id_, tipo, valor, vn, evidencia))
     ff = os.path.join(base, "02-analise", "fluxo-financeiro.csv")
     if os.path.exists(ff):
         for linha, r in enumerate(csv.DictReader(open(ff, encoding="utf-8-sig"), delimiter=";"), 2):
@@ -454,6 +534,8 @@ def aresta(a_tipo, a_valor, b_tipo, b_valor, relacao, origem, fonte, loc=""):
 
 def chave(tipo, v):
     """Normalização dos nós do grafo de vínculos. CONTA usa conta_chave(banco, conta); PESSOA usa id do registro."""
+    import correlacoes as CORR
+    if CORR.contem_incerteza(v): return ""
     if tipo in ("CPF", "CNPJ", "TELEFONE", "RG"): return re.sub(r"\D", "", v or "")
     if tipo == "PLACA": return re.sub(r"[^A-Z0-9]", "", (v or "").upper())
     if tipo in ("PROCESSO", "BO"):
@@ -531,14 +613,14 @@ def insere_pessoa(origem, fonte, arquivo, r, *, linha=None, tipo='documental', d
 n_p = 0
 for id_ in casos:
     nomes_cadastrados = set()
-    pc = os.path.join(CASOS, id_, "02-analise", "pessoas.csv")
+    pc = os.path.join(C.caminho(id_), "02-analise", "pessoas.csv")
     if os.path.exists(pc):
         for linha, r in enumerate(csv.DictReader(open(pc, encoding="utf-8-sig"), delimiter=";"), 2):
             if not r.get('localizador'):
                 r["localizador"] = ("pág. " + r["paginas"]) if r.get("paginas") else (r.get("documento") or "")
             insere_pessoa("caso", id_, os.path.relpath(pc, WS), r, linha=linha); n_p += 1
             if r.get("nome"): nomes_cadastrados.add(Q.norm(r["nome"]))
-    c_json = os.path.join(CASOS, id_, "caso.json")
+    c_json = os.path.join(C.caminho(id_), "caso.json")
     if os.path.exists(c_json):
         try:
             cj = json.load(open(c_json, encoding="utf-8"))
@@ -572,7 +654,7 @@ MAPA_ENT = {"CPF": "CPF", "CNPJ": "CNPJ", "TELEFONE": "TELEFONE", "PLACA": "PLAC
             "CHAVE_PIX": "CHAVE_PIX", "CONTA": "CONTA", "TITULAR": "NOME"}
 for caso_, tipo, valor, vn, evidencia in entidades_grafo:
     t = MAPA_ENT.get((tipo or "").upper())
-    if not t: continue
+    if not t or not vn: continue
     k = vn if t == "CONTA" else chave(t, valor)
     aresta("CASO", caso_, t, k, "titular citado nos autos (nome — conferir)" if t == "NOME" else "consta nos autos",
            "caso", caso_, evidencia)
@@ -588,7 +670,7 @@ def lado_no(r, lado):
 
 
 for id_ in casos:
-    ff = os.path.join(CASOS, id_, "02-analise", "fluxo-financeiro.csv")
+    ff = os.path.join(C.caminho(id_), "02-analise", "fluxo-financeiro.csv")
     if not os.path.exists(ff): continue
     rel_ff = os.path.relpath(ff, WS)
     for linha, r in enumerate(csv.DictReader(open(ff, encoding="utf-8-sig"), delimiter=";"), 2):
@@ -633,6 +715,32 @@ except Exception as e_corr:
         CORR.registrar_erro_indice(db, e_corr)
     except Exception:
         pass
+
+# ------------------------------------------------------------ vetores da busca híbrida (local, opcional)
+# Grava por lote e comita a cada lote: a geração é retomável e nunca deixa o índice textual inconsistente.
+if a.embeddings or a.reembeddings:
+    import embeddings as EMB  # noqa: E402
+    if not EMB.disponivel():
+        print("AVISO: busca híbrida indisponível (faltam fastembed/numpy no ambiente); vetores não gerados.")
+    elif not EMB.modelo_em_cache(WS) and not a.reembeddings and os.environ.get("CPJ_PERMITIR_DOWNLOAD_MODELO") != "1":
+        print("AVISO: modelo de embeddings não encontrado no cache local; vetores não gerados.")
+    else:
+        onde = "" if a.reembeddings else " WHERE embedding IS NULL"
+        pendentes = db.execute(f"SELECT id, texto FROM trechos{onde} ORDER BY id").fetchall()
+        feitos = 0
+        for i in range(0, len(pendentes), 256):
+            lote = pendentes[i:i + 256]
+            try:
+                vs = EMB.vetores([t or "" for _, t in lote])
+            except Exception as e_emb:
+                print(f"AVISO: geração de vetores interrompida após {feitos} trecho(s): {e_emb}")
+                break
+            db.executemany("UPDATE trechos SET embedding = ? WHERE id = ?",
+                           [(v, ident) for (ident, _), v in zip(lote, vs) if v is not None])
+            db.commit()
+            feitos += sum(1 for v in vs if v is not None)
+            print(f"  vetores {feitos}/{len(pendentes)}", flush=True)
+        print(f"Busca híbrida: {feitos} vetor(es) gravado(s) — {EMB.MODELO}, {EMB.DIM}d, local.")
 
 n_t = db.execute("SELECT COUNT(*) FROM trechos").fetchone()[0]
 n_e = db.execute("SELECT COUNT(*) FROM entidades").fetchone()[0]

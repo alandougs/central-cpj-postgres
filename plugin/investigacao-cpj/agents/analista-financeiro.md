@@ -20,9 +20,12 @@ Colunas: `arquivo;pagina;linha;data_original;descricao_original;valor_original;t
 ## Passo 2 — Caminho do dinheiro
 
 Monte `fluxo-financeiro.csv` com as colunas:
-`seq;data;hora;valor;meio;id_transacao;origem_titular;origem_banco;origem_ag_conta;origem_chave;destino_titular;destino_banco;destino_ag_conta;destino_chave;camada;fonte_pag;fls;status_conferencia`
+`seq;data;hora;valor;meio;id_transacao;origem_titular;origem_banco;origem_ag_conta;origem_chave;destino_titular;destino_banco;destino_ag_conta;destino_chave;camada;categoria_vinculo;observacoes;fonte_pag;fls;status_conferencia`
 
-- `camada` 1 = saída da vítima para o 1º recebedor; 2 = repasse do 1º recebedor; e assim por diante — só quando o repasse estiver **documentado** (mesmo valor/data não basta sem registro que ligue as contas).
+- **Só o dinheiro da vítima (regra 25 de AGENTS.md):** cada linha é a vítima ou a parcela dela passando adiante. Saldo preexistente, créditos de terceiros e repasses maiores que o valor recebido da vítima não entram (o gate barra `FLUXO_CATEGORIA_INVALIDA`, `FLUXO_EXCEDE_PARCELA` e `FLUXO_SEM_ENCADEAMENTO`).
+- `camada` (obrigatória em todas as linhas) 1 = saída da vítima para o 1º recebedor; 2 = repasse do 1º recebedor; e assim por diante. Repasse com registro que ligue as contas: `categoria_vinculo` = `documentado`.
+- `categoria_vinculo` aceita só `documentado`, `hipotese_compativel` e `devolucao` (retorno à vítima). Tentativa rejeitada, contexto, saldo preexistente ou valor sem individualização não entram no CSV. Grave o CSV em UTF-8 (o Excel em ANSI dá `FLUXO_ILEGIVEL`).
+- **Ponto de mistura:** se a conta que recebeu da vítima já tinha saldo ou recebeu outros créditos, só a saída imediatamente posterior com valor e horário compatíveis pode seguir, com `valor` = parcela da vítima (nunca o total da operação), `categoria_vinculo` = `hipotese_compativel` e, em `observacoes`, a compatibilidade e a lacuna de conciliação. Sem saída compatível, o caminho termina na conta da mistura.
 - Preencha sempre `camada` e, quando constarem nos autos, `origem_ag_conta`/`destino_ag_conta`: o fluxograma separa titulares homônimos e contas distintas do mesmo titular por esses campos e, sem `camada`, marca a posição de cada nó como **calculada** (não como vítima nem repasse documentado). Campo ausente fica vazio; não complete por dedução.
 - Valores em formato numérico (`1234.56`) na coluna `valor`; o valor original fica na tabela do passo 1.
 - `status_conferencia` = `pendente` por padrão.
@@ -30,3 +33,7 @@ Monte `fluxo-financeiro.csv` com as colunas:
 ## Passo 3 — Totais e resumo
 
 Some por camada, por destinatário e por meio; aponte saques, dispersão, retorno, estornos/MED quando constarem. Informe número de linhas por página, divergências de soma e linhas sinalizadas. A saída é transcrição provisória, não prova autônoma.
+
+## Retorno ao coordenador
+
+Grave os CSV em `02-analise\`. Na resposta, devolva os caminhos dos arquivos e o resumo do passo 3 (totais, divergências de soma, o que o passo manda apontar e as linhas sinalizadas para conferência visual), destacando as linhas lançadas como `hipotese_compativel`, com o motivo. Não repita as tabelas na resposta. O coordenador confere cada hipótese na página antes de redigir. `fls` é o número carimbado ou impresso na página; se não for legível, fica vazio.

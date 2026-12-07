@@ -14,7 +14,7 @@ OUT = os.path.join(WS, "portatil")
 SK = os.path.join(PL, "skills")
 
 PACOTES = [
-    ("01-processar-ip", "Receber e processar o material do IP (PDF → OCR → Markdown por página, CSV, entidades)",
+    ("01-processar-ip", "Receber e processar o material do IP (PDF → OCR → Markdown por página)",
      ["commands/novo-caso.md", "commands/processar-ip.md", "skills/pdf-autos-policiais/SKILL.md"]),
     ("02-analisar-ip", "Analisar IP de fraude/estelionato com rastreabilidade",
      ["commands/analisar-ip.md", "skills/analise-ip-fraude/SKILL.md", "skills/analise-documental/SKILL.md",
@@ -24,7 +24,7 @@ PACOTES = [
     ("03-analista-financeiro", "Extrair tabelas financeiras e montar o caminho do dinheiro",
      ["agents/analista-financeiro.md"]),
     ("04-relatorio-ip", "Redigir o Relatório de Investigação no modelo CPJ e gerar o DOCX",
-     ["commands/relatorio-ip.md", "skills/relatorio-ip-fraude/SKILL.md",
+     ["commands/relatorio-ip.md", "agents/gerador-fluxograma.md", "skills/relatorio-ip-fraude/SKILL.md",
       "skills/relatorio-ip-fraude/references/modelo-cpj.md",
       "skills/analise-ip-fraude/references/dados-faltantes.md", "@calibracao/licoes-aprendidas.md"]),
     ("05-revisar-relatorio", "Revisar relatório contra as fontes e o modelo CPJ",
@@ -39,7 +39,7 @@ PACOTES = [
      ["skills/osint-policial/SKILL.md", "skills/osint-policial/references/base-legal-e-limites.md",
       "skills/osint-policial/references/fontes-brasil.md", "skills/osint-policial/references/tecnicas-e-captura.md",
       "skills/analise-ip-fraude/references/osint-empresas.md", "skills/analise-ip-fraude/references/dados-faltantes.md"]),
-    ("10-fluxo-completo", "Pipeline completo do IP com pontos de aprovação",
+    ("10-fluxo-completo", "Pipeline completo do IP, automático até o relatório pronto",
      ["commands/fluxo-ip.md", "commands/processar-ip.md", "commands/analisar-ip.md", "commands/relatorio-ip.md"]),
 ]
 
@@ -95,7 +95,7 @@ def gerar(agora):
     """Conteúdo esperado de cada arquivo de portatil\\, sem escrever nada."""
     saidas, indice = {}, []
     for nome, titulo, partes in PACOTES:
-        corpo = [f"# {titulo}", "",
+        corpo = [f"# {titulo}", "", "No workspace, comece pela memória central `MEMORIA.md` e pelas fontes vivas ali indicadas; este portátil é um instantâneo para uso fora dele.", "",
                  f"*Arquivo portátil gerado em {agora} a partir do plugin `investigacao-cpj`. Autocontido: serve para qualquer agente de IA. "
                  "Não edite aqui — edite o plugin e rode `ferramentas\\exportar-portatil.py`.*", "",
                  "## Regras obrigatórias", "", regras().split("\n", 1)[1].strip(), "",

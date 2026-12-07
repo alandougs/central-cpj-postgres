@@ -50,8 +50,13 @@ with tempfile.TemporaryDirectory() as tmp:
     ok(BLOQ in codigos(tmp, "IP nº 45/2026 / IPe nº 123456/2026 / Processo nº 0001234-56", "M"),
        "referência com IP local bloqueia")
     ok(BLOQ in codigos(tmp, "IPe nº 123456/2026", "M"), "referência sem Processo bloqueia")
-    ok(BLOQ in codigos(tmp, "Processo nº 0001234-56.2026.8.26.0000", "M"), "referência sem IPe bloqueia")
+    # RF01 (determinação de 25/11/2026): a Referência traz só o número CNJ do processo; o IPe deixou de ser exigido.
+    ok(BLOQ not in codigos(tmp, "0001234-56.2026.8.26.0000", "M"), "referência só com o número CNJ não bloqueia")
+    ok(BLOQ not in codigos(tmp, "Processo nº 0001234-56.2026.8.26.0000", "M"), "referência sem IPe não bloqueia")
+    ok(BLOQ in codigos(tmp, "BO nº 12345/2026 / 0001234-56.2026.8.26.0000", "M"), "número CNJ com BO bloqueia")
+    ok(BLOQ in codigos(tmp, "IP nº 45/2026 / 0001234-56.2026.8.26.0000", "M"), "número CNJ com IP local bloqueia")
     ok(BLOQ in codigos(tmp, "IPe nº / Processo nº", "M"), "IPe/Processo sem número bloqueia")
+    ok(("BLOQUEIA", "CABECALHO_AUSENTE") in codigos(tmp, "", "M"), "referência vazia bloqueia (cabeçalho ausente)")
     ok(GEN in codigos(tmp, "IPe nº 1 / Processo nº 2", None), "delegado_genero ausente: REVISAR")
     ok(GEN in codigos(tmp, "IPe nº 1 / Processo nº 2", "X"), "delegado_genero inválido: REVISAR")
     ok(GEN not in codigos(tmp, "IPe nº 1 / Processo nº 2", "M"), "delegado_genero M aceito")
