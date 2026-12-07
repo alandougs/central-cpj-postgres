@@ -571,6 +571,36 @@ def limitacao_ocr(rel):
             "ficaram pendentes. Verifique o Tesseract e o pacote de idioma e reprocesse o documento.")
 
 
+def gerar_mapa_proposto(id_, log=None, chave=None):
+    """MQ12 na extração: proposta do mapa de folhas de todos os documentos do caso em 02-analise/mapa-folhas-proposto.md/.json
+    (o redator a copia, conferida, para a seção '## Mapa de folhas' da rastreabilidade). Substitui a proposta anterior.
+    Retorna o caminho ou None (sem transcrição por página ou falha; nunca interrompe a extração, exceto cancelamento)."""
+    import uuid
+    base = C.caminho(id_)
+    ext, ana = os.path.join(base, "01-extracao"), os.path.join(base, "02-analise")
+    if not os.path.isdir(ext):
+        return None
+    os.makedirs(ana, exist_ok=True)
+    tmp = os.path.join(ana, f".mapa-folhas-{uuid.uuid4().hex[:10]}.md")
+    final = os.path.join(ana, "mapa-folhas-proposto.md")
+    try:
+        rodar([PY, os.path.join(PLUGIN, "skills", "relatorio-ip-fraude", "scripts", "mapa_folhas.py"), "--extracao", ext, "--saida", tmp],
+              ambiente_ocr(), log or os.path.join(ana, "mapa-folhas.log"), chave=chave)
+        if not os.path.isfile(tmp):
+            return None
+        os.replace(tmp[:-3] + ".json", final[:-3] + ".json")
+        os.replace(tmp, final)
+        return final
+    except Cancelado:
+        raise
+    except Exception:
+        return None
+    finally:
+        for p in (tmp, tmp[:-3] + ".json"):
+            if os.path.exists(p):
+                os.remove(p)
+
+
 def processar(trab, app_logger=None):
     id_, doc, arq = trab["caso"], trab["doc"], trab["arquivo"]
     base = C.caminho(id_)
@@ -627,7 +657,10 @@ def processar(trab, app_logger=None):
                     atualizar_trabalho(id_, doc, pagina_atual=i, paginas=n, progresso=5 + int(85 * i / n))
 
             motor = ["--ocr", trab["ocr"]] if trab.get("ocr") in MOTORES_OCR else []
-            rodar([PY, os.path.join(S_PDF, "extrair.py"), orig, "--saida", dest, "--lang", lang, *motor], env, log, prog, chave=chave)
+            # MQ10: segunda leitura local (dois motores, dígito a dígito) das páginas fracas ou com dado crítico; fora do modo rápido
+            segunda = ["--segunda-leitura"] if trab.get("modo", "inteligente") != "rapido" else []
+            rodar([PY, os.path.join(S_PDF, "extrair.py"), orig, "--saida", dest, "--lang", lang, *segunda, *motor],
+                  dict(env, CPJ_AUTO_INDEXAR_PELO_CHAMADOR="1"), log, prog, chave=chave)
         elif ext == ".md":
             etapa("importação do Markdown", progresso=30)
             shutil.copyfile(orig, os.path.join(dest, "transcricao.md"))
@@ -679,8 +712,10 @@ def processar(trab, app_logger=None):
                     app_logger.exception("Falha na leitura da O.S. vigente %s", id_)
             with open(transcricao, encoding="utf-8") as f:
                 D_OS.aplicar(C, id_, f.read(), arq, usar_ia=True)
+        etapa("mapa de folhas (proposta)", progresso=97)
+        gerar_mapa_proposto(id_, log, chave)        # MQ12; falha não interrompe a extração
         etapa("indexação", progresso=98)
-        rodar([PY, os.path.join(S_BASE, "indexar.py")], env, log, chave=chave)
+        rodar([PY, os.path.join(S_BASE, "indexar.py"), "--embeddings"], env, log, chave=chave)
         modo = trab.get("modo", "inteligente")
         if ext == ".pdf" and modo != "rapido":
             plano = plano_transcricao_visual(id_, todas=modo == "ia_completa", documentos=[doc])
@@ -700,7 +735,11 @@ def processar(trab, app_logger=None):
                     tarefas.at(tid, status="erro", erro=str(e), fim=agora())
                     raise
             elif plano:
-                limitacao = "Inteligente concluído apenas localmente: transcrição visual pendente, sem API ativa/aceite."
+                sys.path.insert(0, S_PDF)
+                import dupla_leitura                   # MQ11: sem executor de visão, as páginas vão ao operador em CAIXA ALTA
+                paginas_fracas = sorted({p for d in plano for p in d["paginas"]})
+                limitacao = ("Inteligente concluído apenas localmente: transcrição visual pendente, sem API ativa/aceite. "
+                             + dupla_leitura.aviso_operador(paginas_fracas, "sem executor de visão autorizado"))
                 atualizar_trabalho(id_, doc, limitacao=" ".join(filter(None, [trab.get("limitacao"), sem_ocr, limitacao])))
                 registrar_tratamento(id_, [f"- {arq}: {limitacao}"])
         atualizar_trabalho(id_, doc, status="concluido", etapa="concluído", fim=agora(), progresso=100)
@@ -824,6 +863,12 @@ TEXTO_BUSCA = (
 )
 
 
+def dispensado(t):
+    """Falha ou cancelamento retirado da fila pelo operador: `dispensa` é um objeto não vazio (mesmo critério do casos.js)."""
+    d = t.get("dispensa")
+    return isinstance(d, dict) and bool(d)
+
+
 def resumo(c):
     proc = ler_proc(c["id"]).get("trabalhos", [])
     pend = [t for t in proc if t.get("status") in ("na_fila", "processando")]
@@ -847,7 +892,7 @@ def resumo(c):
         "processando": bool(pend),
         "progresso_proc": min([t.get("progresso", 0) for t in pend]) if pend else None,
         "etapa_proc": pend[0].get("etapa") if pend else None,
-        "erro": any(t.get("status") == "erro" for t in proc),
+        "erro": any(t.get("status") == "erro" and not dispensado(t) for t in proc),
         "tem_final": bool(C.finais(c["id"])),
         "revisao": c.get("revisao", 1),
     }

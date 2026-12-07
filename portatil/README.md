@@ -1,6 +1,6 @@
 # Procedimentos portáteis (qualquer agente de IA)
 
-Gerado em 2026-11-17 10:10. Um arquivo autocontido por tarefa. Leia também `..\AGENTS.md`.
+Gerado em 2026-12-04 18:11. Um arquivo autocontido por tarefa. Leia também `..\AGENTS.md`.
 
 | Arquivo | Tarefa |
 |---|---|
@@ -14,6 +14,6 @@ Gerado em 2026-11-17 10:10. Um arquivo autocontido por tarefa. Leia também `..\
 | `08-buscar.md` | Pesquisar na base RAG e cruzar identificadores entre casos |
 | `09-painel.md` | Produção e painel |
 | `11-osint-policial.md` | Pesquisa OSINT policial sênior (fontes abertas, base legal, captura de prova) |
-| `10-fluxo-completo.md` | Pipeline completo do IP com pontos de aprovação |
+| `10-fluxo-completo.md` | Pipeline completo do IP, automático até o relatório pronto |
 
 Atualização: edite `plugin\investigacao-cpj\` e rode `python ferramentas\exportar-portatil.py` (ou `ferramentas\atualizar-plugin.ps1`, que já faz isso).

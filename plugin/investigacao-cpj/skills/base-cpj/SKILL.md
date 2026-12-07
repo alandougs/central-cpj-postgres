@@ -9,6 +9,8 @@ description: Base de dados local do workspace CPJ - registro de casos (caso.json
 
 Todo o conteúdo do workspace é a base de dados. **Fonte da verdade:** `casos\<ID>\caso.json` (um por caso) + os arquivos Markdown/CSV do caso. Tudo o mais é derivado e pode ser regenerado a qualquer momento.
 
+**Pasta do caso com baixa (PE01, 24/11/2026):** com status `entregue`, a pasta passa a se chamar `casos\<ID>-entregue` (ex.: `OS-0000-2099-entregue`); a reabertura retira o sufixo. O ID em `caso.json` não muda. Onde este texto diz `casos\<ID>\`, use a pasta real: `python "$B\caso.py" pasta <ID>`. Renomeação que falhar (arquivo aberto no Word, por exemplo) é refeita por `python "$B\caso.py" sincronizar-pastas` (use `--simular` para só listar), pelo `indexar.py` e na partida da Central.
+
 Scripts em `scripts\` (ao lado deste SKILL.md). Em PowerShell: `$B = "<base da skill>\scripts"`.
 
 ## 1. Registro de casos — `caso.py`

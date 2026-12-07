@@ -56,7 +56,7 @@ Um ou mais agentes ficam de alerta e atendem os botões de IA da Central, um ped
 ## Pastas
 
 - `casos\OS-...\` — `00-originais` (somente leitura), `01-extracao\<documento>\`, `02-analise`, `03-relatorios`, `caso.json`, `processamento.json`, `registro-tratamento.md`.
-- `modelos\` — modelo DOCX e `dados-padrao.json` (preencha `delegado_padrao`).
+- `modelos\` — modelo DOCX e `dados-padrao.json`.
 - `producao\` — `painel.html`, `base.csv` (Excel), `config.json` (meta mensal).
 - `rag\` — índice de busca local. `calibracao\` — lições aprendidas. `acervo\` — base de conhecimento. `plugin\` — plugin e Central.
 

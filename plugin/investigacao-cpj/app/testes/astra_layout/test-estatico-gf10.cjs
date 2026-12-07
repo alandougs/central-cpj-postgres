@@ -49,6 +49,30 @@ test('reloading while organizing releases temporary pins',()=>{
  assert.equal(f.value('grSimulando'),true);d.nos.push({tipo:'CPF',valor:'FICTICIO-NOVO'});f.data(d);f.frames(1000);
  assert.equal(f.value('grSimulando'),false);assert.equal(f.value('grNodes.filter(n=>n.fixo).length'),0);
 });
+// GF11 (revisão independente do GF10)
+function lento(f){let t=0;f.sandbox.performance={now:()=>t+=5}}
+test('reloading the SAME topology while organizing recomputes instead of freezing a partial layout',()=>{
+ const d=fixture(60,2),ref=setup();lento(ref);ref.data(d);ref.frames(1000);
+ const f=setup();lento(f);f.data(d);f.frames(2);assert.equal(f.value('grSimulando'),true,'ainda organizando');
+ f.data(d);assert.equal(f.value('grSimulando'),true,'recarga recomeça o cálculo');f.frames(1000);
+ assert.equal(f.value('grSimulando'),false);assert.deepEqual(f.value(pos),ref.value(pos),'mesmo layout que um carregamento sem interrupção');
+ assert.deepEqual(f.value('[grZoom,grPanX,grPanY]'),ref.value('[grZoom,grPanX,grPanY]'),'enquadramento inicial preservado');
+});
+test('temporary pins of the layout pass never leak into saved positions',async()=>{
+ const d=fixture(60,2),f=setup();lento(f);f.data(d);f.frames(1000);
+ const d2={...d,nos:[...d.nos,{tipo:'CPF',valor:'FICTICIO-NOVO'}]};f.data(d2);assert.equal(f.value('grSimulando'),true);
+ f.sandbox.input=d2;await f.run('api=async()=>{throw new Error("falha fictícia")};carregarGrafo()');
+ assert.equal(f.value('Array.from(grPosicoes.get(grDominioChave).values()).filter(p=>p.fixo).length'),0,'nenhum nó vira pino permanente');
+ assert.equal(f.value('grSimulando'),false,'falha de carga encerra o cálculo');
+});
+test('mouse on a node is ignored while the layout is organizing',()=>{
+ const f=setup();lento(f);f.data(fixture(60,2));assert.equal(f.value('grSimulando'),true);
+ const p=f.value('[grNodes[0].x*grZoom+grPanX,grNodes[0].y*grZoom+grPanY]');
+ f.listeners['#cv-grafo:mousedown']({clientX:p[0],clientY:p[1]});
+ assert.equal(f.value('grDraggingNode'),null,'sem arraste no escuro');assert.equal(f.value('grAjustarAoEstabilizar'),true,'interação ignorada não cancela o enquadramento');
+ f.listeners['window:mousemove']({clientX:p[0],clientY:p[1]});assert.equal(f.value('grHoveredNode'),null,'sem hover no escuro');
+ f.listeners['window:mouseup']({clientX:p[0],clientY:p[1]});
+});
 test('first load fits the settled layout into the view',()=>{
  const f=setup();f.data(fixture());const r=f.value('(()=>{const xs=grNodes.map(n=>n.x*grZoom+grPanX),ys=grNodes.map(n=>n.y*grZoom+grPanY);return[Math.min(...xs),Math.max(...xs),Math.min(...ys),Math.max(...ys)]})()');
  assert.ok(r[0]>=0&&r[1]<=800&&r[2]>=0&&r[3]<=560,JSON.stringify(r));

@@ -95,7 +95,8 @@ def relatorios_na_pasta(pasta):
 def casos_do_numero(num, ano):
     saida = []
     for ws in WORKSPACES:
-        for pasta in (ws / "casos").glob(f"OS-*{num}-{ano}"):
+        pastas = [*(ws / "casos").glob(f"OS-*{num}-{ano}"), *(ws / "casos").glob(f"OS-*{num}-{ano}-entregue")]  # PE01
+        for pasta in pastas:
             status = "?"
             try: status = json.loads((pasta / "caso.json").read_text(encoding="utf-8")).get("status", "?")
             except Exception: pass
@@ -129,7 +130,7 @@ def inventario():
     # O.S. que só existe como caso (casos\OS-<nº>-<ano>), sem pasta própria em PASTA_OS.
     for ws in WORKSPACES:
         for pasta in sorted((ws / "casos").glob("OS-*")):
-            m = re.fullmatch(r"OS-0*(\d{3,5})-(\d{4})", pasta.name)
+            m = re.fullmatch(r"OS-0*(\d{3,5})-(\d{4})(?:-entregue)?", pasta.name)
             if m and pasta.is_dir() and m.group(1) not in itens:
                 itens[m.group(1)] = {"os": m.group(1), "ano": m.group(2), "pastas": [], "pdfs": [], "relatorios": []}
     for item in itens.values():

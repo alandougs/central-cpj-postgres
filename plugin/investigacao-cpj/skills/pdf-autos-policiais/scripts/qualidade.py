@@ -23,7 +23,8 @@ CARIMBO = re.compile(r"assinad[oa] digitalmente|certificad[oa] pel[oa]|conferir 
 def texto_util(txt):
     return "\n".join(l for l in txt.splitlines() if l.strip() and not CARIMBO.search(l)).strip()
 
-def calcula_metricas(texto, metodo, confianca, tem_imagem, tem_tabela_inconsistente, estava_pendente, estava_conferir):
+def calcula_metricas(texto, metodo, confianca, tem_imagem, tem_tabela_inconsistente, estava_pendente, estava_conferir, segunda=None):
+    """`segunda`: resultado da segunda leitura local (MQ10, campo segunda_leitura do checkpoint) ou None."""
     motivos = []
     pontuacao = 100
     
@@ -84,7 +85,20 @@ def calcula_metricas(texto, metodo, confianca, tem_imagem, tem_tabela_inconsiste
     pontuacao = max(0, min(100, pontuacao))
     
     precisa_ia = pontuacao < 70 or estava_pendente or estava_conferir or tem_imagem or tem_tabela_inconsistente or (metodo == "ocr-tesseract" and confianca < MIN_CONFIANCA_OCR)
-    
+
+    decisao = (segunda or {}).get("decisao")
+    if decisao == "confirmada":
+        motivos.append("Números críticos confirmados por dois motores de OCR")
+        # Imagem grande, sozinha, não manda mais a página para a IA: dois motores concordaram em todos os números.
+        # Página ainda marcada para conferência, pendente, com tabela inconsistente ou OCR fraco continua na fila.
+        if not (estava_pendente or estava_conferir or tem_tabela_inconsistente or pontuacao < 70
+                or (metodo == "ocr-tesseract" and confianca < MIN_CONFIANCA_OCR)):
+            precisa_ia = False
+    elif decisao == "divergente":
+        motivos.append("Dígito divergente entre os motores de OCR")
+    elif decisao in ("sem_confirmacao", "fraca"):
+        motivos.append("Segunda leitura não confirmou os números")
+
     # Categoria
     if metodo == "texto-nativo":
         if tem_tabela_inconsistente or tem_imagem:
@@ -183,7 +197,10 @@ def main():
         est_pendente = num in pendentes
         est_conferir = num in conferir
         
-        met = calcula_metricas(texto, metodo, confianca, tem_imagem, tem_tabela, est_pendente, est_conferir)
+        segunda = chk.get("segunda_leitura")
+        met = calcula_metricas(texto, metodo, confianca, tem_imagem, tem_tabela, est_pendente, est_conferir, segunda=segunda)
+        if segunda:
+            met["segunda_leitura"] = segunda.get("decisao")
         resultado[str(num)] = met
         
     if pdfplumb:

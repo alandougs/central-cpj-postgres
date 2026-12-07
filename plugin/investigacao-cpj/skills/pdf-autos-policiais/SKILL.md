@@ -127,6 +127,15 @@ python "$S\extrair.py" "casos\<ID>\00-originais\arquivo.pdf" --saida $E --ocr vi
 
 Gera `$E\transcricao.md` (seção `## Página N` por página, método em comentário) e um único `$E\.checkpoint\estado.json` para retomada e controle de qualidade, sem relatório JSON separado. Páginas sem texto e sem OCR, ou com OCR de confiança < 75%, são renderizadas em `$E\paginas_visao\pNNNN.png`.
 
+1b. **Segunda leitura local, antes de qualquer transcrição visual (MQ10):**
+
+```powershell
+python "$S\ocr_reforcado.py" "casos\<ID>\00-originais\arquivo.pdf" --saida $E   # reaproveita os parâmetros do checkpoint
+# ou na mesma passada da extração: extrair.py ... --segunda-leitura  (--segunda-leitura-paginas 3,7-9 | --segunda-leitura-forcar)
+```
+
+Atua só nas páginas `conferir`/`pendente` ou lidas por OCR com valor, CPF/CNPJ, conta ou Pix; texto nativo e transcrição visual não são tocados. Renderiza a 400 dpi, corrige orientação, recorta, endireita, aplica contraste e binarização (OpenCV) e lê com Tesseract e RapidOCR em separado; os números críticos são comparados dígito a dígito. Iguais nos dois motores → página `confirmada`, sai de `conferir`; divergentes → `?` com `[dígito incerto]` e a página segue (ou passa a) `conferir`; número visto por um motor só, motor ausente ou confiança baixa → nada é liberado. Resultado no checkpoint (`segunda_leitura`), em `relatorio_extracao.json` e no comentário de cada página (`2ª leitura: ...`). A Central faz isso em toda extração fora do modo Rápido.
+
 2. **Transcrição visual das páginas pendentes ou a conferir:** leia os PNGs em lotes (até ~20 por rodada) e grave cada transcrição em `$E\transcricoes_visuais\pNNNN.md`, seguindo as **regras de transcrição** abaixo — **tabelas sempre em Markdown** (`| col | col |`), sem conversão em CSV. Depois rode `extrair.py` de novo com os mesmos parâmetros: ele incorpora as transcrições (método `transcricao-visual-llm`). Se houver centenas de páginas pendentes, avise o tempo/consumo antes e sugira instalar o Tesseract.
 
    **Pela Central CPJ:** na ficha do caso, use **Transcrever páginas a conferir**. O servidor seleciona a união de `pendentes_transcricao_visual`, `conferir_visualmente` e páginas com `precisa_ia` no checkpoint essencial (leitura lógica `qualidade.json` pelo leitor compatível). O aviso lista os destinos possíveis; Aceitar autoriza somente o escopo `transcricao_visual`, e Recusar/Esc não cria pedido. Somente o PNG de cada página selecionada e uma instrução fixa são enviados, pelo roteador com capacidade `vision`; o modelo configurado também deve aceitar imagens. Não são enviados o PDF inteiro, nomes de arquivos nem textos das outras páginas. DeepSeek/Groq sem visão não participam dessa rota.
@@ -134,6 +143,8 @@ Gera `$E\transcricao.md` (seção `## Página N` por página, método em coment�
    `scripts/transcrever_visual.py` grava arquivos novos com origem (provedor/modelo, página, hash do PNG) e aviso **CONFERIR**; nunca sobrescreve transcrição existente, inclusive gravação concorrente. Dígitos duvidosos devem ser `? [dígito incerto]`; a conferência humana continua obrigatória. O pedido compartilha o orçamento entre páginas, retries e fallback. A chamada enviada pode ultrapassar um teto antes da medição; a próxima é bloqueada, sem prometer limite rígido de faturamento.
 
    A Central valida o hash do original, os checkpoints e a disponibilidade de Tesseract antes do envio. Com os mesmos parâmetros, incorpora as transcrições sem novo OCR e atualiza a transcrição Markdown, o índice das O.S. em Markdown e a qualidade no checkpoint essencial. Se original/checkpoint/ambiente mudou, interrompe com aviso para executar processamento local primeiro. Retomar preserva arquivos já transcritos e incorpora também resultados de um pedido interrompido.
+
+   **Dupla leitura (MQ11, determinação do operador de 17/11/2026):** a transcrição visual é feita pelo **mesmo executor que faz a análise** do caso, nunca por outro provedor. Cada página é lida duas vezes, de forma independente (a 2ª sobre a versão legível gerada por `dupla_leitura.py preparar <$E> --paginas N`), e as leituras são comparadas por script com `dupla_leitura.py comparar <$E> --pagina N --leitura-a a.md --leitura-b b.md`: números iguais → `confirmada`; diferentes → `?` com `[dígito incerto]` e a página continua `conferir`; número numa leitura só ou incerteza declarada → continua `conferir`. Na dúvida, a página continua `conferir`. O arquivo gravado nunca é sobrescrito. Sem executor com visão: `dupla_leitura.py listar <$E>` e a lista vai ao operador em CAIXA ALTA.
 
 3. **Tabelas e dados críticos:** mantenha as tabelas no próprio Markdown, com página de origem e marcações de legibilidade. Não execute `tabelas.py`, `entidades.py` nem `dados_json.py` no fluxo de novos PDFs. Esses utilitários continuam disponíveis para compatibilidade com trabalho anterior, sem conversão ou exclusão indiscriminada do legado.
 

@@ -99,6 +99,7 @@ class Tarefas:
         self.ws, self.C, self.auth = ws, caso_mod, auth
         PS.limpar_preparacao_orfa(ws)
         self.t, self.trava, self.procs = {}, threading.Lock(), {}
+        self._trava_indexar = threading.Lock()
         self.plantao = PL.Plantao(ws)
         self.parar_agente = threading.Event()
         self._paradas_provedores, self._threads_provedores, self._travas_provedores = {}, {}, threading.Lock()
@@ -180,12 +181,13 @@ class Tarefas:
         return tid
 
     def indexar(self):
-        env = dict(os.environ, CPJ_WORKSPACE=self.ws, PYTHONIOENCODING="utf-8")
-        r = subprocess.run([PY, os.path.join(S_BASE, "indexar.py")], env=env, capture_output=True,
-                           text=True, encoding="utf-8", errors="replace", creationflags=SEM_JANELA)
-        if r.returncode:
-            detalhe = (r.stderr or r.stdout or "sem detalhe do processo").strip().replace("\x00", " ")
-            raise RuntimeError(f"Falha ao indexar a base (código {r.returncode}): {detalhe[-600:]}")
+        with self._trava_indexar:
+            env = dict(os.environ, CPJ_WORKSPACE=self.ws, PYTHONIOENCODING="utf-8")
+            r = subprocess.run([PY, os.path.join(S_BASE, "indexar.py"), "--embeddings"], env=env, capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", creationflags=SEM_JANELA)
+            if r.returncode:
+                detalhe = (r.stderr or r.stdout or "sem detalhe do processo").strip().replace("\x00", " ")
+                raise RuntimeError(f"Falha ao indexar a base (código {r.returncode}): {detalhe[-600:]}")
 
     # ------------------------------------------------------------ exportação
     def _lista_export(self, modo, incluir_modelo):
@@ -462,6 +464,16 @@ class Tarefas:
 
 # ------------------------------------------------------------ relatório: DOCX / PDF
 def gerar_docx(ws, id_, minuta_nome, sem_assinatura=False):
+    """DOCX no modelo oficial e, em seguida, a prontidão do relatório (MQ14). A prontidão nunca impede o DOCX."""
+    out = _gerar_docx_sem_prontidao(ws, id_, minuta_nome, sem_assinatura)
+    try:
+        out["prontidao"] = avaliar_prontidao(ws, id_)["status"]
+    except Exception as e:
+        out["prontidao_erro"] = ("Prontidão não avaliada: " + str(e))[:300]
+    return out
+
+
+def _gerar_docx_sem_prontidao(ws, id_, minuta_nome, sem_assinatura=False):
     import caso as C
     if Path(C.WS).resolve() != Path(ws).resolve() or not re.fullmatch(r"minuta-v\d+\.md", minuta_nome):
         raise RuntimeError("Workspace ou minuta inválidos para geração do DOCX.")
@@ -537,6 +549,182 @@ def gerar_docx(ws, id_, minuta_nome, sem_assinatura=False):
             if fonte_snapshot is not None: _apagar(fonte_snapshot)
 
 
+# ------------------------------------------------------------ prontidão do relatório (MQ14)
+PRONTIDAO_SCHEMA = "cpj-prontidao/1"
+STATUS_PRONTIDAO = ("PRONTO", "PRONTO COM RESSALVAS", "NÃO PRONTO")
+_ID_CASO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
+_OS_SEM_ATENDIMENTO = re.compile(r"\s*\**\s*(?:pendente|n[ãa]o\s+atendid|parcial)", re.I)
+
+
+def _ultima_minuta(d_rel):
+    mins = [f for f in os.listdir(d_rel) if re.fullmatch(r"minuta-v\d+\.md", f)] if os.path.isdir(d_rel) else []
+    return max(mins, key=lambda f: int(re.findall(r"\d+", f)[0])) if mins else None
+
+
+def _rodar_script(ws, cmd, timeout=300):
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=SEM_JANELA,
+                          env=dict(os.environ, CPJ_WORKSPACE=str(ws), PYTHONIOENCODING="utf-8", CPJ_SEM_AUTO_INDEXAR="1"), timeout=timeout)
+
+
+def _gate_entrega(ws, base, minuta_nome):
+    """Mesmo critério de rotas/relatorios._conferir_minuta_gate (falha fechada): só vale resultado gerado agora,
+    em modo entrega, da minuta como está. None = conferência não executada ou desatualizada."""
+    d_rel = os.path.join(base, "03-relatorios")
+    minuta = os.path.join(d_rel, minuta_nome)
+    v = re.findall(r"\d+", minuta_nome)[0]
+    js = os.path.join(d_rel, f"conferencia-v{v}.json")
+    cmd = [PY, os.path.join(S_REL, "conferir_minuta.py"), os.path.basename(base), "--minuta", minuta,
+           "--extracao", os.path.join(base, "01-extracao"), "--modo", "entrega"]
+    fluxo = os.path.join(base, "02-analise", "fluxo-financeiro.csv")
+    if os.path.isfile(fluxo):
+        cmd += ["--fluxo", fluxo]
+    inicio = time.time() - 2
+    if os.path.exists(js):
+        os.remove(js)
+    r = _rodar_script(ws, cmd)
+    if r.returncode not in (0, 1) or not os.path.isfile(js) or os.path.getmtime(js) < inicio:
+        return None
+    try:
+        with open(js, encoding="utf-8") as f:
+            conf = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(conf, dict) or conf.get("schema") != "cpj-conferencia/1" or conf.get("modo") != "entrega"
+            or conf.get("minuta") != minuta_nome or conf.get("sha256_minuta") != _sha(minuta)):
+        return None
+    return conf
+
+
+def _conferencia_inversa(ws, base, minuta_nome):
+    """MQ13: dados financeiros das folhas dos autos ausentes da minuta. None = não executada."""
+    d_rel = os.path.join(base, "03-relatorios")
+    v = re.findall(r"\d+", minuta_nome)[0]
+    js, md = (os.path.join(d_rel, f"conferencia-inversa-v{v}.{ext}") for ext in ("json", "md"))
+    r = _rodar_script(ws, [PY, os.path.join(S_REL, "conferir_inverso.py"), base, "--minuta", os.path.join(d_rel, minuta_nome),
+                           "--saida-json", js, "--saida-md", md])
+    if r.returncode != 0 or not os.path.isfile(js):
+        return None
+    try:
+        with open(js, encoding="utf-8") as f:
+            inv = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return inv if isinstance(inv, dict) and inv.get("schema") == "cpj-conferencia-inversa/1" else None
+
+
+def _itens_os_sem_atendimento(caminho):
+    """Linhas da tabela de solicitações cuja última coluna (status) começa com pendente / não atendida / parcial."""
+    n = 0
+    with open(caminho, encoding="utf-8", errors="replace") as f:
+        for ln in f:
+            if not ln.lstrip().startswith("|") or re.fullmatch(r"[\s|:\-]+", ln.strip()):
+                continue
+            celulas = [c for c in ln.strip().strip("|").split("|")]
+            if celulas and _OS_SEM_ATENDIMENTO.match(celulas[-1]):
+                n += 1
+    return n
+
+
+def avaliar_prontidao(ws, id_):
+    """Prontidão do relatório para revisão, impressão e entrega (MQ14). Reúne: gate em modo entrega da minuta mais recente,
+    páginas citadas ainda a conferir, folhas sem mapa, conferência inversa (MQ13), solicitações da O.S., revisão independente
+    e DOCX da mesma versão. Grava 02-analise/prontidao.md e .json SÓ com contagens, códigos e nomes de arquivo (sem trecho
+    dos autos). PRONTO / PRONTO COM RESSALVAS / NÃO PRONTO. Não registra entrega nem substitui a leitura do investigador."""
+    from collections import Counter
+    if not isinstance(id_, str) or not _ID_CASO.fullmatch(id_):
+        raise ValueError("Caso inválido.")
+    base = os.path.join(ws, "casos", id_)
+    _confinado(ws, base)                        # levanta ValueError se sair do workspace ou passar por link/junção
+    if not os.path.isdir(base):
+        raise ValueError("Caso inexistente.")
+    d_rel, d_ana = os.path.join(base, "03-relatorios"), os.path.join(base, "02-analise")
+    bloqueios, ressalvas, verificado = [], [], {}
+    m = _ultima_minuta(d_rel)
+    if not m:
+        bloqueios.append("Nenhuma minuta em 03-relatorios.")
+    else:
+        v = re.findall(r"\d+", m)[0]
+        conf = _gate_entrega(ws, base, m)
+        if conf is None:
+            bloqueios.append(f"Gate de entrega não executado ou desatualizado para {m}: rode a conferência da minuta.")
+        else:
+            achados = [a for a in conf.get("achados") or [] if isinstance(a, dict)]
+            cod = Counter(a.get("codigo") for a in achados)
+            n_bloq = sum(1 for a in achados if a.get("nivel") == "BLOQUEIA")
+            n_rev = sum(1 for a in achados if a.get("nivel") == "REVISAR")
+            verificado["gate"] = {"bloqueia": n_bloq, "revisar": n_rev, "confirmados": len(conf.get("conferidos") or []),
+                                  "codigos": dict(sorted((k, n) for k, n in cod.items() if k))}
+            if n_bloq or conf.get("aprovado") is not True:
+                codigos_bloq = sorted({a.get("codigo") for a in achados if a.get("nivel") == "BLOQUEIA"} - {None})
+                bloqueios.append(f"Gate de entrega: {n_bloq} bloqueio(s) ({', '.join(codigos_bloq) or 'reprovado'}). Ver conferencia-v{v}.md.")
+            pags = cod.get("PAGINA_CONFERIR", 0) + cod.get("PAGINA_PENDENTE", 0)
+            if pags:
+                ressalvas.append(f"{pags} citação(ões) em página ainda a conferir ou pendente de transcrição visual "
+                                 "(segunda leitura e dupla leitura não confirmaram; conferir na imagem).")
+            if cod.get("CITA_SO_FLS"):
+                ressalvas.append(f"{cod['CITA_SO_FLS']} dado(s) citado(s) só por folha sem mapa de folhas: completar o '## Mapa de folhas' "
+                                 "da rastreabilidade (proposta em 02-analise/mapa-folhas-proposto.md).")
+            outros = n_rev - pags - cod.get("CITA_SO_FLS", 0)
+            if outros > 0:
+                ressalvas.append(f"Gate: {outros} outro(s) ponto(s) a revisar. Ver conferencia-v{v}.md.")
+        inv = _conferencia_inversa(ws, base, m)
+        if inv is None:
+            ressalvas.append("Conferência inversa (dados financeiros dos autos x minuta) não executada.")
+        else:
+            verificado["conferencia_inversa"] = {"folhas_financeiras": inv.get("folhas_financeiras_analisadas", 0),
+                                                 "itens": inv.get("total_itens_financeiros", 0), "omitidos": inv.get("total_omitidos", 0)}
+            if inv.get("total_omitidos"):
+                ressalvas.append(f"Conferência inversa: {inv['total_omitidos']} dado(s) financeiro(s) dos autos ausente(s) da minuta "
+                                 f"(incluir ou justificar). Ver conferencia-inversa-v{v}.md.")
+        rev = os.path.join(d_rel, f"revisao-v{v}.md")
+        verificado["revisao"] = os.path.isfile(rev)
+        if not os.path.isfile(rev):
+            ressalvas.append(f"Revisão independente da versão {v} pendente (revisao-v{v}.md).")
+        else:
+            with open(rev, encoding="utf-8", errors="replace") as f:
+                if re.search(r"DEVOLVER|REPROVAD|N[ÃA]O\s+APROVAD", f.read(), re.I):
+                    ressalvas.append(f"Revisão independente da versão {v} pede correção (revisao-v{v}.md).")
+        verificado["docx"] = os.path.isfile(os.path.join(d_rel, f"RELATORIO-{id_}-v{v}.docx"))
+        if not verificado["docx"]:
+            ressalvas.append(f"DOCX da versão {v} não gerado.")
+    sol = os.path.join(d_ana, "solicitacoes-os.md")
+    if not os.path.isfile(sol):
+        ressalvas.append("Solicitações da O.S. não registradas em 02-analise/solicitacoes-os.md (regra 17).")
+    else:
+        n = _itens_os_sem_atendimento(sol)
+        verificado["os_itens_sem_atendimento"] = n
+        if n:
+            ressalvas.append(f"{n} item(ns) da O.S. sem atendimento integral (ver 02-analise/solicitacoes-os.md).")
+    status = "NÃO PRONTO" if bloqueios else "PRONTO COM RESSALVAS" if ressalvas else "PRONTO"
+    res = {"schema": PRONTIDAO_SCHEMA, "caso": id_, "minuta": m, "status": status, "bloqueios": bloqueios, "ressalvas": ressalvas,
+           "verificado": verificado, "gerado_em": agora()}
+    g, ci = verificado.get("gate"), verificado.get("conferencia_inversa")
+    linhas = [f"# Prontidão do relatório — {id_}", "", f"**{status}** · minuta `{m or '—'}` · {res['gerado_em']}", ""]
+    for titulo, itens in (("Bloqueios", bloqueios), ("Ressalvas", ressalvas)):
+        if itens:
+            linhas += [f"## {titulo}", ""] + [f"- {x}" for x in itens] + [""]
+    linhas += ["## Verificado", ""]
+    if g:
+        linhas.append(f"- Gate de entrega: {g['confirmados']} dado(s) confirmado(s), {g['revisar']} a revisar, {g['bloqueia']} bloqueio(s).")
+    if ci:
+        linhas.append(f"- Conferência inversa: {ci['itens']} item(ns) financeiro(s) em {ci['folhas_financeiras']} folha(s), {ci['omitidos']} ausente(s) da minuta.")
+    if m:
+        linhas.append(f"- Revisão independente: {'presente' if verificado.get('revisao') else 'pendente'} · DOCX: {'gerado' if verificado.get('docx') else 'pendente'}.")
+    linhas += ["", "Gerado automaticamente a partir dos arquivos do caso; não substitui a leitura do investigador nem registra entrega.", ""]
+    os.makedirs(d_ana, exist_ok=True)
+    for nome, conteudo in (("prontidao.json", json.dumps(res, ensure_ascii=False, indent=2) + "\n"), ("prontidao.md", "\n".join(linhas))):
+        destino = os.path.join(d_ana, nome)
+        fd, tmp = tempfile.mkstemp(dir=d_ana, prefix=".prontidao-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(conteudo)
+            os.replace(tmp, destino)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    return res
+
+
 def soffice():
     for p in (r"C:\Program Files\LibreOffice\program\soffice.exe", r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"):
         if os.path.exists(p): return p
@@ -574,4 +762,38 @@ def gerar_pdf(ws, id_, docx_nome):
             os.replace(novo, destino)
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
         raise RuntimeError("Falha na conversão; PDF anterior preservado.") from e
-    return {"pdf": pdf}
+    out = {"pdf": pdf}
+    try:
+        import caso as C
+        if S_REL not in sys.path:
+            sys.path.insert(0, S_REL)
+        from medir_entrega import limpar_minutas_anteriores
+        with C.trava(id_):
+            limp = limpar_minutas_anteriores(ws, id_, destino)
+            if limp.get("removidos"):
+                out["minutas_anteriores_removidas"] = limp["removidos"]
+    except Exception:
+        pass
+    return out
+
+
+if __name__ == "__main__":
+    # Linha de comando (MQ14): python app\tarefas.py prontidao <ID> [--ws <workspace>]  -> 0 = PRONTO/COM RESSALVAS, 1 = NÃO PRONTO
+    import argparse
+    for _fluxo in (sys.stdout, sys.stderr):
+        if hasattr(_fluxo, "reconfigure"): _fluxo.reconfigure(encoding="utf-8")
+    _ap = argparse.ArgumentParser(description="Prontidão do relatório para revisão, impressão e entrega (MQ14).")
+    _ap.add_argument("acao", choices=["prontidao"])
+    _ap.add_argument("caso")
+    _ap.add_argument("--ws", default=os.environ.get("CPJ_WORKSPACE") or os.path.dirname(os.path.dirname(PLUGIN)))
+    _a = _ap.parse_args()
+    try:
+        _r = avaliar_prontidao(_a.ws, _a.caso)
+    except ValueError as _e:
+        print(f"ERRO: {_e}", file=sys.stderr)
+        sys.exit(2)
+    print(f"{_r['status']} — {_a.caso} · minuta {_r['minuta'] or '—'} · {len(_r['bloqueios'])} bloqueio(s), {len(_r['ressalvas'])} ressalva(s)")
+    for _x in _r["bloqueios"] + _r["ressalvas"]:
+        print("  - " + _x)
+    print("Detalhe: casos\\" + _a.caso + "\\02-analise\\prontidao.md")
+    sys.exit(1 if _r["status"] == "NÃO PRONTO" else 0)

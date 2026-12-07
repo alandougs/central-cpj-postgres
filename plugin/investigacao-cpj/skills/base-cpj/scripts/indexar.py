@@ -53,17 +53,38 @@ ap.add_argument("--reembeddings", action="store_true", help="Regera os vetores d
 a = ap.parse_args()
 os.makedirs(PROD, exist_ok=True); os.makedirs(RAGD, exist_ok=True)
 
-# ------------------------------------------------------------ baixa automática (relatório FINAL na pasta)
+# ------------------------------------------------------------ baixa automática e limpeza de minutas anteriores (PDF final)
 import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_s_rel = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../relatorio-ip-fraude/scripts"))
+if _s_rel not in sys.path:
+    sys.path.insert(0, _s_rel)
 import caso as C  # noqa: E402
+try:
+    from medir_entrega import limpar_minutas_anteriores  # noqa: E402
+except Exception:
+    limpar_minutas_anteriores = None
+try:  # PE01: pasta com baixa = <ID>-entregue; repete renomeações que ficaram pendentes
+    for r_pasta in C.sincronizar_pastas():
+        print(f"Pasta do caso {r_pasta['id']}: {r_pasta['resultado']} "
+              f"({os.path.basename(r_pasta['de'])} -> {os.path.basename(r_pasta['para'])})")
+except Exception as e_pasta:
+    print(f"AVISO: sincronização das pastas dos casos falhou: {e_pasta}")
 if not a.sem_baixa:
     for d in (sorted(os.listdir(CASOS)) if os.path.isdir(CASOS) else []):
         if d.startswith("_") or not os.path.exists(os.path.join(CASOS, d, "caso.json")): continue
+        d = C.id_da_pasta(d)
         try:
             if C.baixa_automatica(d): print(f"Baixa automática: {d} (relatório FINAL encontrado em 03-relatorios)")
         except Exception as e:
             print(f"AVISO: baixa automática de {d} falhou: {e}")
+        if limpar_minutas_anteriores is not None:
+            try:
+                res_limp = limpar_minutas_anteriores(WS, d)
+                if res_limp.get("removidos"):
+                    print(f"Minutas anteriores removidas ({d}): {', '.join(res_limp['removidos'])} (preservada: {res_limp.get('preservada')})")
+            except Exception as e_limp:
+                print(f"AVISO: limpeza de minutas anteriores de {d} falhou: {e_limp}")
 
 
 # ------------------------------------------------------------ base de casos
@@ -216,7 +237,7 @@ for p in alvos:
         with open(p, "rb") as fonte:
             if fonte.read(3) != b"\xef\xbb\xbf": continue
     partes_rel = rel.split(os.sep)
-    caso = partes_rel[1] if partes_rel[0] == "casos" else None
+    caso = C.id_da_pasta(partes_rel[1]) if partes_rel[0] == "casos" else None
     c = casos.get(caso, {}) if caso else {}
     tipo = tipo_de(rel)
     db.execute("DELETE FROM trechos WHERE arquivo=?", (rel,))
@@ -318,12 +339,17 @@ def _referencia_caso(caso, caminho):
     partes = caminho.strip().replace('\\', '/').split('/')
     if any(not p or p in ('.', '..') or re.search(r'[:\x00<>"|?*]', p) for p in partes):
         return None
-    if partes[:2] == ['casos', caso]:
+    if len(partes) > 1 and partes[0] == 'casos' and C.id_da_pasta(partes[1]) == caso:
         partes = partes[2:]
     if not partes:
         return None
-    base = os.path.join(CASOS, caso)
+    base = C.caminho(caso)
     return _relativo_seguro(os.path.join(base, *partes), base)
+
+
+def _pasta_rel(caso):
+    """'casos/<pasta real do caso>' (com ou sem -entregue), em barras normais."""
+    return os.path.relpath(C.caminho(caso), WS).replace('\\', '/')
 
 
 def _paginas_fonte(valor):
@@ -343,13 +369,13 @@ def evidencia_fonte(origem, caso, arquivo, localizador, *, documento=None, pagin
     original, meta = None, {}
     declarado = _texto_fonte(documento)
     pasta = None
-    if caso and derivado and derivado.startswith(f'casos/{caso}/01-extracao/'):
+    if caso and derivado and derivado.startswith(f'{_pasta_rel(caso)}/01-extracao/'):
         pasta = os.path.dirname(derivado)
     elif caso and declarado:
         candidato = declarado if declarado.replace('\\', '/').startswith('01-extracao/') else '01-extracao/' + declarado
         pasta = _referencia_caso(caso, candidato)
     if pasta:
-        caminho_meta = _referencia_caso(caso, os.path.relpath(os.path.join(WS, pasta, 'relatorio_extracao.json'), os.path.join(CASOS, caso)))
+        caminho_meta = _referencia_caso(caso, os.path.relpath(os.path.join(WS, pasta, 'relatorio_extracao.json'), C.caminho(caso)))
         if caminho_meta:
             if caminho_meta not in _metadados_fontes:
                 resumo = {}
@@ -367,7 +393,7 @@ def evidencia_fonte(origem, caso, arquivo, localizador, *, documento=None, pagin
         nome = nome_original.replace('\\', '/')
         if '/' not in nome:
             nome = '00-originais/' + nome if os.path.splitext(nome)[1] else ''
-        if nome.startswith(('00-originais/', f'casos/{caso}/00-originais/')):
+        if nome.startswith(('00-originais/', f'casos/{caso}/00-originais/', f'{_pasta_rel(caso)}/00-originais/')):
             original = _referencia_caso(caso, nome)
     if derivado not in _hashes_fontes:
         try:
@@ -393,7 +419,7 @@ db.execute("DELETE FROM entidades")
 from entidades import iter_candidatos  # noqa: E402
 
 for id_ in casos:
-    base = os.path.join(CASOS, id_)
+    base = C.caminho(id_)
     for ent in glob.glob(os.path.join(base, "01-extracao", "**", "entidades.csv"), recursive=True):
         for linha, r in enumerate(csv.DictReader(open(ent, encoding="utf-8-sig"), delimiter=";"), 2):
             if r.get("tipo") in ("DATA", "FLS", "VALOR"): continue
@@ -587,14 +613,14 @@ def insere_pessoa(origem, fonte, arquivo, r, *, linha=None, tipo='documental', d
 n_p = 0
 for id_ in casos:
     nomes_cadastrados = set()
-    pc = os.path.join(CASOS, id_, "02-analise", "pessoas.csv")
+    pc = os.path.join(C.caminho(id_), "02-analise", "pessoas.csv")
     if os.path.exists(pc):
         for linha, r in enumerate(csv.DictReader(open(pc, encoding="utf-8-sig"), delimiter=";"), 2):
             if not r.get('localizador'):
                 r["localizador"] = ("pág. " + r["paginas"]) if r.get("paginas") else (r.get("documento") or "")
             insere_pessoa("caso", id_, os.path.relpath(pc, WS), r, linha=linha); n_p += 1
             if r.get("nome"): nomes_cadastrados.add(Q.norm(r["nome"]))
-    c_json = os.path.join(CASOS, id_, "caso.json")
+    c_json = os.path.join(C.caminho(id_), "caso.json")
     if os.path.exists(c_json):
         try:
             cj = json.load(open(c_json, encoding="utf-8"))
@@ -644,7 +670,7 @@ def lado_no(r, lado):
 
 
 for id_ in casos:
-    ff = os.path.join(CASOS, id_, "02-analise", "fluxo-financeiro.csv")
+    ff = os.path.join(C.caminho(id_), "02-analise", "fluxo-financeiro.csv")
     if not os.path.exists(ff): continue
     rel_ff = os.path.relpath(ff, WS)
     for linha, r in enumerate(csv.DictReader(open(ff, encoding="utf-8-sig"), delimiter=";"), 2):
@@ -696,6 +722,8 @@ if a.embeddings or a.reembeddings:
     import embeddings as EMB  # noqa: E402
     if not EMB.disponivel():
         print("AVISO: busca híbrida indisponível (faltam fastembed/numpy no ambiente); vetores não gerados.")
+    elif not EMB.modelo_em_cache(WS) and not a.reembeddings and os.environ.get("CPJ_PERMITIR_DOWNLOAD_MODELO") != "1":
+        print("AVISO: modelo de embeddings não encontrado no cache local; vetores não gerados.")
     else:
         onde = "" if a.reembeddings else " WHERE embedding IS NULL"
         pendentes = db.execute(f"SELECT id, texto FROM trechos{onde} ORDER BY id").fetchall()

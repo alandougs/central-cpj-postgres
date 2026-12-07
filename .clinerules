@@ -1,0 +1,7 @@
+# Cline — adaptador do workspace CPJ
+
+Leia primeiro [MEMORIA.md](MEMORIA.md), entrada comum a todos os agentes, e siga as fontes vivas ali indicadas. As regras operacionais estão em [AGENTS.md](AGENTS.md), inclusive o fluxo único da análise e do relatório (regra 27); o procedimento de cada tarefa está em `portatil/`; desenvolvimento também exige PRD.md, docs/ESPINHA-DORSAL.md e a reserva atual na fila. Este arquivo não mantém cópia das regras. Antes de analisar ou redigir, leia `calibracao/licoes-aprendidas.md`.
+
+Antes de editar: `.venv\Scripts\python.exe ferramentas/fila-tarefas.py assumir <ID> --agente <nome-da-sessao>`; para O.S., use a reserva de `ferramentas/fila-os.py` (regra 14). Use PowerShell e `.venv\Scripts\python.exe` no Windows.
+
+Coordenação: aplique a regra comum de MEMORIA.md; há sempre um coordenador e a revisão independente permanece exigida. Esta orientação não autoriza trocar o runtime, ativar provedor ou fazer chamada paga.

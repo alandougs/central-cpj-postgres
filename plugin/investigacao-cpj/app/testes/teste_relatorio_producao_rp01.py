@@ -32,8 +32,9 @@ class ProducaoRP01(unittest.TestCase):
         cls.s = servidor
         servidor.app.config.update(TESTING=True)
         servidor.auth.salvar_usuario("rp.admin", "Admin Fictício", "admin", "Ficticia123")
-        servidor.auth.salvar_usuario("rp.inv", "Investigadora Fictícia", "investigador", "Ficticia123")
+        servidor.auth.salvar_usuario("rp.inv", "Investigadora Fictícia", "investigador", "Ficticia123", cpf="111.222.333-44")
         servidor.auth.salvar_usuario("rp.esc", "Escrivão Fictício", "escrivao", "Ficticia123")
+        servidor.auth.salvar_usuario("rp.pol", "POLICIAL FICTICIO", "investigador", "Ficticia123", cpf="55566677788")
         (cls.ws / "config/solo.json").write_text('{"ativo": true}', encoding="utf-8")
         cls.snapshot = {}
         for n in range(1, 16):
@@ -107,7 +108,27 @@ class ProducaoRP01(unittest.TestCase):
         self.assertEqual(len(rows), 15)
         self.assertEqual(rows[0], {"O.S.": "1/2026", "Data do relatório": "01/10/2026",
                                   "Data de cumprimento": "14/10/2026", "Natureza": "Estelionato",
-                                  "Policial responsável": "Investigadora Fictícia"})
+                                  "Policial responsável": "Investigadora Fictícia — CPF 111.222.333-44"})
+        self.assertEqual(rows[1]["Policial responsável"], "Policial Fictício — CPF 555.666.777-88")
+
+    def test_cpf_completo_junto_ao_nome_do_responsavel_e_do_investigador_configurado(self):
+        html = self.get().get_data(as_text=True)
+        self.assertIn("Investigadora Fictícia<br><span class=\"cpf\">CPF 111.222.333-44</span>", html)
+        # Sem responsável individual: investigador da produção casado ao cadastro pelo nome.
+        self.assertIn("Policial Fictício<br><span class=\"cpf\">CPF 555.666.777-88</span>", html)
+
+    def test_sem_cpf_cadastrado_ou_nome_ambiguo_mostra_so_o_nome(self):
+        from relatorio_producao import preparar, html_relatorio, csv_relatorio
+        casos = [{"id": f"OS-{n}", "ordem_servico": f"{n}/2026", "status": "entregue",
+                  "datas": {"entregue": "2026-10-14"}, "responsavel": r, "relatorios": []}
+                 for n, r in ((1, "sem.cpf"), (2, ""))]
+        usuarios = {"sem.cpf": {"nome": "Escrivã Fictícia", "cpf": ""},
+                    "a": {"nome": "Homônimo Fictício", "cpf": "11122233344"},
+                    "b": {"nome": "Homonimo Ficticio", "cpf": "55566677788"}}
+        d = preparar(casos, "2026-10-14", "2026-10-14", usuarios, {"investigador": "Homônimo Fictício"})
+        self.assertNotIn("CPF", html_relatorio(d).split("<tbody>")[1].split("</tbody>")[0])
+        linhas = list(csv.reader(io.StringIO(csv_relatorio(d)), delimiter=";"))[1:]
+        self.assertEqual([l[-1] for l in linhas], ["Escrivã Fictícia", "Homônimo Fictício"])
 
     def test_periodo_vazio_tem_total_zero(self):
         r = self.get("inicio=2026-11-01&fim=2026-11-30")

@@ -134,14 +134,14 @@ function renderizarVisualizacaoFluxo(){
   camadas.forEach((camObj, idx) => {
     const cor = cores[idx % cores.length];
     const subtotalFmt = camObj.subtotal ? `R$ ${camObj.subtotal.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2})}` : "";
-    const camadaTxs = txs.filter(t => (t.camada === camObj.camada) || (!t.camada && idx === 0));
+    const camadaTxs = txs.filter(t => t.camada === (camObj.camada || (idx + 1)));
 
     if (idx > 0) htmlCamadas += '<div class="fx-conector" aria-hidden="true"><span>▼</span></div>';
     htmlCamadas += `
       <section class="fx-camada" style="--fx-cor:${cor}">
         <div class="fx-camada-topo">
           <h3>${esc(camObj.titulo || ("Camada " + camObj.camada))}</h3>
-          ${subtotalFmt ? `<span class="fx-subtotal">${subtotalFmt}</span>` : ""}
+          ${subtotalFmt ? `<span class="fx-subtotal">${esc(subtotalFmt)}</span>` : ""}
         </div>
         <div class="fx-camada-corpo">
     `;
@@ -151,10 +151,12 @@ function renderizarVisualizacaoFluxo(){
     } else {
       camadaTxs.forEach(t => {
         const precisao = t.hora ? "Exata (com hora)" : (t.data ? "Data sem hora" : "Aproximada");
+        const semValor = !t.valor_fmt && (t.valor === null || t.valor === undefined || t.valor === "");
+        const valorTxt = t.valor_fmt || (semValor ? "Valor não informado nos autos" : "R$ " + (Number(t.valor)||0).toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:2}));
         htmlCamadas += `
           <article class="fx-tx">
             <div class="fx-tx-topo">
-              <b class="fx-valor">${esc(t.valor_fmt || ("R$ " + (Number(t.valor)||0).toFixed(2)))}</b>
+              <b class="fx-valor${semValor ? " fx-sem-valor" : ""}">${esc(valorTxt)}</b>
               <div class="fx-tx-meta">
                 <span class="badge-precisao">${esc(precisao)}</span>
                 ${t.meio ? `<span class="badge">${esc(t.meio)}</span>` : ""}
@@ -172,7 +174,7 @@ function renderizarVisualizacaoFluxo(){
             </div>
             <div class="fx-tx-rodape">
               <span>${t.fls ? `fls. ${esc(t.fls)}` : (t.pagina ? `pág. ${esc(t.pagina)}` : "")}</span>
-              <span>${t.obs ? esc(t.obs) : "vínculo direto"}</span>
+              <span>${t.obs ? esc(t.obs) : ""}</span>
             </div>
           </article>
         `;

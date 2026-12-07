@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """RV07 (regras 10 e 13): o editor da minuta preserva delegado_genero e escrivao, e a minuta nova monta a referência
-somente com IPe e Processo (nunca BO nem IP local), deixando [PENDENTE] no campo ausente. Dados fictícios."""
+somente com o número CNJ do processo (lição de 25/11/2026; nunca IPe, BO nem IP local), deixando [PENDENTE] se faltar. Dados fictícios."""
 from fonte_interface import ler_interface
 import json
 import os
@@ -60,11 +60,12 @@ class MinutaCamposRV07(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         return r.get_json()["meta"]
 
-    def test_01_referencia_so_com_ipe_e_processo(self):
+    def test_01_referencia_so_com_o_numero_do_processo(self):
         id_ = self.caso(inquerito="Inquérito Policial Eletrônico nº 123456/2026", processo="Processo nº 0001234-56.2026.8.26.0000",
                         bo="BO 555/2026")
         ref = self.meta_inicial(id_)["referencia"]
-        self.assertEqual(ref, "IPe nº 123456/2026 / Processo nº 0001234-56.2026.8.26.0000")
+        self.assertEqual(ref, "0001234-56.2026.8.26.0000")
+        self.assertNotIn("123456", ref, "o número do IPe não entra na Referência")
         self.assertNotIn("BO", ref)
         self.assertNotIn("555", ref)
 
@@ -74,13 +75,32 @@ class MinutaCamposRV07(unittest.TestCase):
         ref = self.meta_inicial(id_)["referencia"]
         self.assertNotIn("BO", ref)
         self.assertNotIn("IP 9", ref)
-        self.assertEqual(ref, "IPe nº 654321/2026 / Processo nº 0009999-00.2026.8.26.0000")
+        self.assertEqual(ref, "0009999-00.2026.8.26.0000")
 
     def test_03_campo_ausente_fica_pendente_sem_inventar(self):
         ref = self.meta_inicial(self.caso(inquerito="777777/2026"))["referencia"]
-        self.assertEqual(ref, "IPe nº 777777/2026 / Processo nº [PENDENTE]")
+        self.assertEqual(ref, "[PENDENTE]", "sem processo, o IPe não ocupa o lugar do número CNJ")
         ref = self.meta_inicial(self.caso())["referencia"]
-        self.assertEqual(ref, "IPe nº [PENDENTE] / Processo nº [PENDENTE]")
+        self.assertEqual(ref, "[PENDENTE]")
+
+    def test_03b_so_o_numero_cnj_do_campo_processo(self):
+        ref = self.meta_inicial(self.caso(processo="Processo nº 1500123-45.2026.8.26.0482 - 2ª Vara Criminal"))["referencia"]
+        self.assertEqual(ref, "1500123-45.2026.8.26.0482", "texto em volta do número CNJ não vai ao cabeçalho")
+        ref = self.meta_inicial(self.caso(processo="15001234520268260482"))["referencia"]
+        self.assertEqual(ref, "1500123-45.2026.8.26.0482", "20 dígitos sem pontuação recebem a máscara do CNJ, sem mudar dígito")
+        ref = self.meta_inicial(self.caso(processo="Autos 123/2026"))["referencia"]
+        self.assertEqual(ref, "Autos 123/2026", "o que não é número CNJ fica como consta, para o gate apontar")
+
+    def test_03c_nao_fabrica_nem_escolhe_numero(self):
+        ref = self.meta_inicial(self.caso(processo="12345678901 / 123456789"))["referencia"]
+        self.assertEqual(ref, "12345678901 / 123456789", "dois números soltos não são fundidos em um número com cara de CNJ")
+        ref = self.meta_inicial(self.caso(processo="001500123-45.2026.8.26.04829"))["referencia"]
+        self.assertEqual(ref, "001500123-45.2026.8.26.04829", "dígito excedente não é descartado em silêncio")
+        dois = "1500123-45.2026.8.26.0482 / 1500999-11.2026.8.26.0482"
+        self.assertEqual(self.meta_inicial(self.caso(processo=dois))["referencia"], dois,
+                         "com dois números CNJ distintos, a escolha é do redator, não da Central")
+        ref = self.meta_inicial(self.caso(processo="1500123 - 45.2026.8.26. 0482"))["referencia"]
+        self.assertEqual(ref, "1500123-45.2026.8.26.0482", "espaço entre os grupos não muda o número")
 
     def test_04_genero_e_escrivao_do_caso_vao_para_a_minuta(self):
         id_ = self.caso(inquerito="111111/2026", processo="2222222-00.2026.8.26.0000", delegado_genero="F", escrivao="Escrivao Ficticio")

@@ -24,7 +24,7 @@ PACOTES = [
     ("03-analista-financeiro", "Extrair tabelas financeiras e montar o caminho do dinheiro",
      ["agents/analista-financeiro.md"]),
     ("04-relatorio-ip", "Redigir o Relatório de Investigação no modelo CPJ e gerar o DOCX",
-     ["commands/relatorio-ip.md", "skills/relatorio-ip-fraude/SKILL.md",
+     ["commands/relatorio-ip.md", "agents/gerador-fluxograma.md", "skills/relatorio-ip-fraude/SKILL.md",
       "skills/relatorio-ip-fraude/references/modelo-cpj.md",
       "skills/analise-ip-fraude/references/dados-faltantes.md", "@calibracao/licoes-aprendidas.md"]),
     ("05-revisar-relatorio", "Revisar relatório contra as fontes e o modelo CPJ",
@@ -39,7 +39,7 @@ PACOTES = [
      ["skills/osint-policial/SKILL.md", "skills/osint-policial/references/base-legal-e-limites.md",
       "skills/osint-policial/references/fontes-brasil.md", "skills/osint-policial/references/tecnicas-e-captura.md",
       "skills/analise-ip-fraude/references/osint-empresas.md", "skills/analise-ip-fraude/references/dados-faltantes.md"]),
-    ("10-fluxo-completo", "Pipeline completo do IP com pontos de aprovação",
+    ("10-fluxo-completo", "Pipeline completo do IP, automático até o relatório pronto",
      ["commands/fluxo-ip.md", "commands/processar-ip.md", "commands/analisar-ip.md", "commands/relatorio-ip.md"]),
 ]
 

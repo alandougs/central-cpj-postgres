@@ -99,14 +99,7 @@ def api_minuta(id_):
             "janeiro", "fevereiro", "março", "abril", "maio", "junho",
             "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"
         ]
-        inq = str(c.get("inquerito") or c.get("ipe") or "").strip()
         proc = str(c.get("processo") or "").strip()
-        num_ipe = re.sub(
-            r"^(?:inquérito\s*policial\s*eletr[ôo]nico|inquerito\s*policial\s*eletr[oô]nico|inquérito\s*policial|inquerito\s*policial|inquérito|inquerito|ipe|ip)\s*(?:n[º°o.]*\s*)?",
-            "",
-            inq,
-            flags=re.I,
-        ).strip()
         num_proc = re.sub(
             r"^(?:processo\s*judicial|processo)\s*(?:n[º°o.]*\s*)?",
             "",
@@ -114,9 +107,16 @@ def api_minuta(id_):
             flags=re.I,
         ).strip()
 
-        parte_ipe = f"IPe nº {num_ipe}" if num_ipe else "IPe nº [PENDENTE]"
-        parte_proc = f"Processo nº {num_proc}" if num_proc else "Processo nº [PENDENTE]"
-        referencia_montada = f"{parte_ipe} / {parte_proc}"
+        # Determinação de 25/11/2026 (regra 15 de AGENTS.md): a Referência traz só o número CNJ do processo.
+        # Os seis grupos do número, com ou sem a pontuação e com espaço só entre os grupos; nenhum dígito colado
+        # antes ou depois, para não cortar número maior nem fundir dois números soltos.
+        cnj = list(dict.fromkeys(re.findall(
+            r"(?<!\d)(\d{7})\s*-?\s*(\d{2})\s*\.?\s*(\d{4})\s*\.?\s*(\d)\s*\.?\s*(\d{2})\s*\.?\s*(\d{4})(?!\d)", num_proc)))
+        if len(cnj) == 1:
+            referencia_montada = "{}-{}.{}.{}.{}.{}".format(*cnj[0])
+        else:
+            # sem número CNJ, ou com mais de um: fica como consta, para o redator e o gate decidirem
+            referencia_montada = num_proc or "[PENDENTE]"
 
         gen = str(c.get("delegado_genero") or "").strip().upper()[:1]
         del_nome = dp.get("delegado_padrao") or c.get("requisitante") or c.get("delegado") or ""
@@ -233,6 +233,7 @@ def api_minuta_salvar(id_):
         except RuntimeError as e:
             out["erro_docx"] = str(e)
     auditar("minuta_salva", f"{id_}/{nome}")
+    threading.Thread(target=tarefas.indexar, daemon=True).start()
     return jsonify(out)
 
 
@@ -247,6 +248,7 @@ def api_docx(id_):
     except RuntimeError as e:
         return jsonify({"erro": str(e)}), 400
     auditar("docx_gerado", f"{id_}/{out['docx']}")
+    threading.Thread(target=tarefas.indexar, daemon=True).start()
     return jsonify(out)
 
 
@@ -261,7 +263,37 @@ def api_pdf(id_):
     except RuntimeError as e:
         return jsonify({"erro": str(e)}), 400
     auditar("pdf_gerado", f"{id_}/{out['pdf']}")
+    threading.Thread(target=tarefas.indexar, daemon=True).start()
     return jsonify(out)
+
+
+@bp_relatorios.post("/api/casos/<id_>/prontidao")
+@requer("trabalho")
+def api_prontidao_avaliar(id_):
+    """MQ14: reavalia a prontidão (gate em modo entrega, conferência inversa, O.S., revisão e DOCX) e grava 02-analise/prontidao.md."""
+    from tarefas import avaliar_prontidao
+    try:
+        r = avaliar_prontidao(WS, id_)
+    except (ValueError, OSError, subprocess.TimeoutExpired) as e:
+        return jsonify({"erro": str(e)[:300]}), 400
+    auditar("prontidao_avaliada", f"{id_}/{r['status']}")
+    return jsonify(r)
+
+
+@bp_relatorios.get("/api/casos/<id_>/prontidao")
+@requer("casos")
+def api_prontidao(id_):
+    """Última prontidão gravada (sem reavaliar); 404 se ainda não avaliada."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", id_ or ""):
+        return jsonify({"erro": "Caso inválido."}), 400
+    p = os.path.join(C.caminho(id_), "02-analise", "prontidao.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            return jsonify(json.load(f))
+    except FileNotFoundError:
+        return jsonify({"status": None, "erro": "Prontidão ainda não avaliada."}), 404
+    except (OSError, ValueError):
+        return jsonify({"erro": "Prontidão ilegível; reavalie."}), 400
 
 
 def conferir_minuta_gate(id_, minuta_nome):
@@ -518,6 +550,15 @@ def _api_final(id_):
     criador = c.get("criado_por")
     if criador and auth.obter(criador):
         shutil.copyfile(final, os.path.join(pasta_usuario(criador), "relatorios", f"RELATORIO-{id_}-FINAL.docx"))
+    try:
+        app_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        s_rel = os.path.join(os.path.dirname(app_dir), "skills", "relatorio-ip-fraude", "scripts")
+        if s_rel not in sys.path:
+            sys.path.insert(0, s_rel)
+        from medir_entrega import limpar_minutas_anteriores
+        limpar_minutas_anteriores(WS, id_)
+    except Exception:
+        pass
     threading.Thread(target=tarefas.indexar, daemon=True).start()
     resp = {"ok": True, "final": os.path.basename(final)}
     if forcar and justificativa:

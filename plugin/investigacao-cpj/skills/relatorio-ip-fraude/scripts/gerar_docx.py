@@ -8,7 +8,7 @@ Uso:
 Minuta (UTF-8):
   ---
   ordem_servico: 123/2026
-  referencia: IPe nº 1234567-89.2026 / Processo nº 1500123-45.2026.8.26.0482 # DETERMINAÇÃO: SOMENTE IPe e Processo; sem BO nem IP local
+  referencia: 1500123-45.2026.8.26.0482
   natureza: Estelionato (art. 171, CP)
   investigados: FULANO DE TAL
   vitimas: BELTRANA DE TAL
@@ -25,6 +25,8 @@ Minuta (UTF-8):
   ...
   ## CONCLUSÃO
   ...
+
+Campo referencia: somente o número CNJ do processo judicial (regra 15 de AGENTS.md), sem comentário na linha.
 
 Markdown aceito no corpo: parágrafos, **negrito**, `### subtítulo` (negrito), listas `- ` / `1. `,
 tabelas `| a | b |` (viram tabela Word), `<!-- notas internas -->` (removidas).
@@ -230,10 +232,20 @@ def parse_inline_tokens(texto, negrito_base=False):
     - Nomes/termos em negrito: **texto**
     - Informações super relevantes: ==grifo amarelo== ou <mark>grifo amarelo</mark>
     - Informações a preencher/obter manualmente: [PESQUISAR...], [OBTER...], [PREENCHER...], {PREENCHER...} -> CAIXA ALTA E VERMELHO
+    - Qualificação a levantar (regra 26): [INSERIR QUALIFICAÇÃO: NOME] -> CAIXA ALTA, NEGRITO E VERMELHO
     """
+    # Proteja escapes antes de interpretar negrito; \* é um asterisco literal.
+    escapes = {}
+    def proteger(m):
+        codigo = 0xE000 + len(escapes)
+        while chr(codigo) in texto or codigo in escapes:
+            codigo += 1
+        escapes[codigo] = m.group(1)
+        return chr(codigo)
+    texto = re.sub(r'\\([\\`*_{}\[\]()#+\-.!|>])', proteger, texto)
     padrao = re.compile(
         r'('
-        r'\[(?:PESQUISAR|OBTER|PREENCHER|LOCALIZAR|DILIG[EÊ]NCIA|HUMANO|ALERTA|VERIFICAR)[^\]]*\]|'
+        r'\[(?:PESQUISAR|OBTER|PREENCHER|LOCALIZAR|DILIG[EÊ]NCIA|HUMANO|ALERTA|VERIFICAR|INSERIR\s+QUALIFICA)[^\]]*\]|'
         r'\{(?:PESQUISAR|OBTER|PREENCHER|LOCALIZAR|DILIG[EÊ]NCIA|HUMANO|ALERTA|VERIFICAR)[^\}]*\}|'
         r'\[VERMELHO:[^\]]+\]|'
         r'==.+?==|'
@@ -262,7 +274,7 @@ def parse_inline_tokens(texto, negrito_base=False):
             conteudo = trecho[2:-2]
             if conteudo.startswith('==') and conteudo.endswith('=='):
                 tokens.append({'texto': conteudo[2:-2], 'bold': True, 'yellow': True, 'red': False})
-            elif re.search(r'^(?:\[|\{)(?:PESQUISAR|OBTER|PREENCHER|LOCALIZAR|DILIG[EÊ]NCIA|HUMANO|ALERTA|VERIFICAR)', conteudo, re.IGNORECASE):
+            elif re.search(r'^(?:\[|\{)(?:PESQUISAR|OBTER|PREENCHER|LOCALIZAR|DILIG[EÊ]NCIA|HUMANO|ALERTA|VERIFICAR|INSERIR\s+QUALIFICA)', conteudo, re.IGNORECASE):
                 tokens.append({'texto': conteudo.upper(), 'bold': True, 'yellow': False, 'red': True})
             else:
                 tokens.append({'texto': conteudo, 'bold': True, 'yellow': False, 'red': False})
@@ -275,6 +287,8 @@ def parse_inline_tokens(texto, negrito_base=False):
         
     if pos < len(texto):
         tokens.append({'texto': texto[pos:], 'bold': negrito_base, 'yellow': False, 'red': False})
+    for token in tokens:
+        token['texto'] = token['texto'].translate(escapes)
     return tokens
 
 
@@ -397,6 +411,8 @@ def imagem_antes(doc, ref, caminho_img, legenda="", largura_polegadas=6.2):
         return None
     p = paragrafo_antes(ref)
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.keep_together = True
+    p.paragraph_format.keep_with_next = bool(legenda)
     run = p.add_run()
     run.add_picture(caminho_img, width=docx.shared.Inches(largura_polegadas))
     if legenda:
@@ -451,7 +467,12 @@ for chave, rotulo in CAMPOS_CABECALHO:
 
 # ---------- descoberta e preparo do fluxograma financeiro (RF23 / FD01) ----------
 fluxo_png = a.fluxograma
-if not fluxo_png and not a.sem_fluxograma:
+# FL01: --fluxograma apontando para arquivo inexistente não conta como figura (nem deixa título órfão no DOCX).
+fluxograma_inexistente = None
+if fluxo_png and not os.path.isfile(fluxo_png):
+    fluxograma_inexistente, fluxo_png = fluxo_png, None
+    print(f"Aviso: o arquivo informado em --fluxograma não existe: {fluxograma_inexistente}", file=sys.stderr)
+if not fluxo_png and not fluxograma_inexistente and not a.sem_fluxograma:
     pasta_minuta = os.path.dirname(os.path.abspath(a.minuta))
     pasta_caso = os.path.dirname(pasta_minuta)
     csv_candidato = a.fluxo_csv
@@ -492,6 +513,7 @@ if not fluxo_png and not a.sem_fluxograma:
             print(f"Aviso ao gerar fluxograma: {e}", file=sys.stderr)
 
 fluxo_injetado = False
+fluxo_proprio = False  # figura de fluxo embutida pela própria minuta (legenda ou arquivo com "fluxo") que entrou no DOCX
 
 for secao, prefixos in SECOES.items():
     guias = [x for x in pars if any(x.text.strip().startswith(pr) for pr in prefixos)]
@@ -509,15 +531,21 @@ for secao, prefixos in SECOES.items():
             legenda, arq_img = val
             if not os.path.isabs(arq_img):
                 arq_img = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(a.minuta)), arq_img))
-            imagem_antes(doc, ref, arq_img, legenda=legenda)
-            if fluxo_png and os.path.abspath(arq_img) == os.path.abspath(fluxo_png):
-                fluxo_injetado = True
+            if imagem_antes(doc, ref, arq_img, legenda=legenda) is not None:
+                if fluxo_png and os.path.abspath(arq_img) == os.path.abspath(fluxo_png):
+                    fluxo_injetado = True
+                if "fluxo" in remover_acentos(f"{legenda} {os.path.basename(arq_img)}").lower():
+                    fluxo_proprio = True
         else: paragrafo_antes(ref, val)
 
     # Injeção automática na seção DILIGÊNCIAS REALIZADAS se houver fluxo e não estiver explícito
-    if (secao == "DILIGÊNCIAS REALIZADAS" or (secao == "CONCLUSÃO" and not fluxo_injetado)) and fluxo_png and not fluxo_injetado:
+    if (secao == "DILIGÊNCIAS REALIZADAS" or (secao == "CONCLUSÃO" and not fluxo_injetado)) and fluxo_png and not fluxo_injetado \
+            and os.path.isfile(fluxo_png):
         paragrafo_antes(ref)
-        paragrafo_antes(ref, "Fluxograma do Caminho do Dinheiro e Repasses Bancários", negrito=True)
+        titulo_fluxo = paragrafo_antes(ref, "Fluxograma do Caminho do Dinheiro e Repasses Bancários", negrito=True)
+        titulo_fluxo.paragraph_format.page_break_before = True
+        titulo_fluxo.paragraph_format.keep_with_next = True
+        titulo_fluxo.paragraph_format.keep_together = True
         imagem_antes(
             doc,
             ref,
@@ -528,6 +556,31 @@ for secao, prefixos in SECOES.items():
         fluxo_injetado = True
 
     for g in guias: remove(g)
+
+# FL01 (regra 25): havendo caminho do dinheiro no CSV do caso, o DOCX não sai sem o fluxograma, salvo justificativa
+# expressa em `fluxograma_dispensa:` no cabeçalho da minuta.
+if not (fluxo_injetado or fluxo_proprio):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import conferir_fluxo
+    csv_obrig = a.fluxo_csv or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(a.minuta))),
+                                            "02-analise", "fluxo-financeiro.csv")
+    dispensa = (meta.get("fluxograma_dispensa") or "").strip()
+    estado_fluxo = conferir_fluxo.estado_csv(csv_obrig)
+    if len(dispensa) < conferir_fluxo.MIN_JUSTIFICATIVA:
+        if estado_fluxo == "ilegivel":
+            raise SystemExit(f"Erro: CSV do fluxo ilegível: salve em UTF-8 ({csv_obrig}). O arquivo existe, mas não "
+                             "abre como texto UTF-8 (ex.: gravado pelo Excel em ANSI), e o fluxograma não pôde ser "
+                             "gerado (regra 25). Salve-o em UTF-8 e gere de novo ou, se houver motivo, justifique em "
+                             f"`fluxograma_dispensa:` no cabeçalho da minuta ({conferir_fluxo.MIN_JUSTIFICATIVA}+ caracteres).")
+        if estado_fluxo == "ok":
+            motivo = (f" O arquivo informado em --fluxograma não existe: {fluxograma_inexistente}."
+                      if fluxograma_inexistente else "")
+            raise SystemExit("Erro: FLUXOGRAMA AUSENTE. O fluxo-financeiro.csv do caso traz o caminho do dinheiro, mas a "
+                             f"figura não entrou no DOCX (regra 25).{motivo} Gere sem --sem-fluxograma, informe "
+                             "--fluxograma <png> (arquivo existente), embuta a figura na minuta "
+                             "(`![Fluxograma ...](arquivo.png)`) ou, se houver motivo, justifique em "
+                             "`fluxograma_dispensa:` no cabeçalho da minuta "
+                             f"({conferir_fluxo.MIN_JUSTIFICATIVA}+ caracteres).")
 
 for chave, prefixo in (("local_data", "[local, Estado]"), ("delegado", "{Nome do Delegado")):
     p = next((x for x in doc.paragraphs if x.text.strip().startswith(prefixo)), None)
@@ -599,7 +652,9 @@ for i, p in enumerate(doc.paragraphs):
                     altura = round(imagem.height * Cm(4.5) / imagem.width)
                     imagem.width, imagem.height = Cm(4.5), altura
         else:
-            p.paragraph_format.page_break_before = True
+            anterior = doc.paragraphs[i - 1] if i else None
+            tem_titulo_fluxo = anterior is not None and anterior.text.startswith("Fluxograma do Caminho do Dinheiro")
+            p.paragraph_format.page_break_before = not tem_titulo_fluxo
 
 # Conferência final: texto-guia do modelo, chaves e marcadores que não podem chegar ao delegado.
 texto_doc = "\n".join([p.text for p in doc.paragraphs] +
@@ -610,6 +665,26 @@ if residuos:
 
 os.makedirs(os.path.dirname(os.path.abspath(a.saida)), exist_ok=True)
 doc.save(a.saida)
+if (not os.path.basename(a.saida).startswith(".")
+        and os.environ.get("CPJ_AUTO_INDEXAR_PELO_CHAMADOR") != "1"
+        and os.environ.get("CPJ_SEM_AUTO_INDEXAR") != "1"):
+    try:
+        import subprocess
+        for base_cand in (os.path.dirname(os.path.abspath(a.saida)), os.path.dirname(os.path.abspath(a.minuta))):
+            p_caso = os.path.dirname(base_cand)
+            p_casos = os.path.dirname(p_caso)
+            ws_cand = os.path.dirname(p_casos)
+            s_idx = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../base-cpj/scripts/indexar.py"))
+            if (os.path.basename(base_cand) == "03-relatorios" and os.path.basename(p_casos) == "casos"
+                    and os.path.isfile(os.path.join(p_caso, "caso.json"))
+                    and os.path.isdir(os.path.join(ws_cand, "modelos")) and os.path.isfile(s_idx)):
+                subprocess.Popen([sys.executable, s_idx, "--embeddings", "--sem-baixa"],
+                               env=dict(os.environ, CPJ_WORKSPACE=ws_cand, PYTHONIOENCODING="utf-8"),
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                break
+    except Exception as e_idx:
+        print(f"Aviso ao indexar minuta no RAG: {e_idx}", file=sys.stderr)
 print(f"OK -> {a.saida}")
 if pendentes:
     print("Campos mantidos com texto-guia do modelo (preencher):", ", ".join(pendentes))

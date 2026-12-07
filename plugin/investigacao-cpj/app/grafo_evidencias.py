@@ -60,9 +60,15 @@ def _pagina(valor):
     return valor if type(valor) is int and valor>0 else None
 
 
+def _pasta(raiz,caso):
+    """PE01 (mesmo contrato de caso.caminho): <ID> ou, com baixa, <ID>-entregue."""
+    base=raiz/caso;ent=raiz/(caso+'-entregue')
+    return ent if not base.is_dir() and ent.is_dir() else base
+
+
 def _caso_cadastrado(ws,valor):
     if not isinstance(valor,str) or not re.fullmatch(r'[\w.\-]+',valor,flags=re.A):return None
-    raiz=Path(ws).resolve()/'casos';base=raiz/valor
+    raiz=Path(ws).resolve()/'casos';base=_pasta(raiz,valor)
     try:
         if raiz.is_symlink() or base.is_symlink():return None
         if hasattr(base,'is_junction') and (base.is_junction() or raiz.is_junction()):return None
@@ -99,11 +105,11 @@ def _url(ws,caso,caminho,pagina=None):
     partes=caminho.replace('\\','/').split('/')
     if any(not p or p in ('.','..') or ':' in p for p in partes):return None,False,'CAMINHO DE FONTE REJEITADO'
     if partes[0]=='casos':
-        if len(partes)<3 or partes[1]!=caso:return None,False,'CAMINHO DE OUTRA O.S. REJEITADO'
+        if len(partes)<3 or partes[1] not in (caso,caso+'-entregue'):return None,False,'CAMINHO DE OUTRA O.S. REJEITADO'
         partes=partes[2:]
     if not partes or partes[0] not in ('00-originais','01-extracao','02-analise','03-relatorios','caso.json','registro-tratamento.md'):
         return None,False,'CAMINHO DE FONTE REJEITADO'
-    raiz=Path(ws).resolve(); base=raiz/'casos'/caso; alvo=base.joinpath(*partes)
+    raiz=Path(ws).resolve(); base=_pasta(raiz/'casos',caso); alvo=base.joinpath(*partes)
     try:
         for p in (raiz/'casos',base,*[base.joinpath(*partes[:n]) for n in range(1,len(partes)+1)]):
             if p.is_symlink() or (hasattr(p,'is_junction') and p.is_junction()):return None,False,'ATALHO DE FONTE REJEITADO'

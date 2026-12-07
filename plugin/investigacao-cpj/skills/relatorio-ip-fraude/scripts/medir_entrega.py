@@ -36,7 +36,7 @@ import sys
 from pypdf import PdfReader
 
 from calibrar_versoes import _corpo as sem_frontmatter
-from conferir_minuta import ws_padrao
+from conferir_minuta import pasta_caso, ws_padrao
 
 TOL = 120  # segundos de tolerância entre gravações da mesma operação
 MAX_PAGINAS = 40  # acima disso o PDF são os autos, não o relatório
@@ -157,7 +157,7 @@ def comparar(texto_base, alvo):
 
 def medir(ws, caso, pdf_arg=None):
     """Mede um caso. Devolve (resultado, None) ou (None, motivo)."""
-    rel = os.path.join(ws, "casos", caso, "03-relatorios")
+    rel = os.path.join(pasta_caso(ws, caso), "03-relatorios")
     minutas = sorted((os.path.join(rel, f) for f in (os.listdir(rel) if os.path.isdir(rel) else [])
                       if re.fullmatch(r"minuta-v\d+\.md", f, re.I)), key=versao)
     if not minutas:
@@ -177,15 +177,31 @@ def medir(ws, caso, pdf_arg=None):
     v1, ult = med[0], (antes[-1] if antes else None)
     with open(caminho, "rb") as f:
         sha = hashlib.sha256(f.read()).hexdigest()
+    primeira = {"versao": v1[0], "mantido": round(v1[2], 1)}
+    versoes_antes = len(antes)
+    total_minutas = len(med)
+    if v1[0] > 1:
+        arq_med = os.path.join(rel, "medicao-entrega.json")
+        if os.path.isfile(arq_med):
+            try:
+                with open(arq_med, encoding="utf-8") as fm:
+                    ant = json.load(fm)
+                pri_ant = ant.get("primeira")
+                if isinstance(pri_ant, dict) and int(pri_ant.get("versao", 0)) < v1[0]:
+                    primeira = {"versao": int(pri_ant["versao"]), "mantido": float(pri_ant["mantido"])}
+                    versoes_antes = max(versoes_antes, int(ant.get("versoes_antes_da_entrega") or 0))
+                    total_minutas = max(total_minutas, versoes_antes)
+            except Exception:
+                pass
     return {
         "schema": SCHEMA,
         "caso": caso,
         "pdf": {"nome": os.path.basename(caminho), "sha256": sha, "paginas": paginas, "palavras": len(alvo),
                 "data": datetime.datetime.fromtimestamp(tp).isoformat(timespec="seconds")},
-        "primeira": {"versao": v1[0], "mantido": round(v1[2], 1)},
+        "primeira": primeira,
         "ultima": {"versao": ult[0], "mantido": round(ult[2], 1), "novo": round(ult[3], 1)} if ult else None,
-        "versoes_antes_da_entrega": len(antes),
-        "minutas": len(med),
+        "versoes_antes_da_entrega": versoes_antes,
+        "minutas": total_minutas,
         "secao_resumo_no_pdf": bool(SECAO.search(texto)),
         "gerado_em": datetime.datetime.now().isoformat(timespec="seconds"),
     }, None
@@ -202,13 +218,93 @@ def linha(r):
 
 
 def gravar(ws, r):
-    destino = os.path.join(ws, "casos", r["caso"], "03-relatorios", "medicao-entrega.json")
+    destino = os.path.join(pasta_caso(ws, r["caso"]), "03-relatorios", "medicao-entrega.json")
     dados = {k: v for k, v in r.items() if k not in ("minutas", "secao_resumo_no_pdf")}
     tmp = destino + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         json.dump(dados, f, ensure_ascii=False, indent=2)
         f.write("\n")
     os.replace(tmp, destino)
+
+
+def limpar_minutas_anteriores(ws, caso, pdf_arg=None):
+    """Mede a entrega (gravando medicao-entrega.json) e apaga minutas e DOCXs de versões anteriores,
+    preservando a última minuta/DOCX que serviu de base para o PDF final."""
+    rel = os.path.join(pasta_caso(ws, caso), "03-relatorios")
+    if not os.path.isdir(rel):
+        return {"removidos": [], "preservada": None, "versao_preservada": None}
+    arqs = os.listdir(rel)
+    minutas = sorted((f for f in arqs if re.fullmatch(r"minuta-v\d+\.md", f, re.I)), key=versao)
+    docxs_v = sorted((f for f in arqs if re.search(r"-v(\d+)\.docx$", f, re.I)
+                      and "final" not in f.lower() and not f.startswith("~$")),
+                     key=lambda f: int(re.search(r"-v(\d+)\.docx$", f, re.I).group(1)))
+    r, _ = medir(ws, caso, pdf_arg)
+    caminho_pdf = None
+    if r:
+        gravar(ws, r)
+        caminho_pdf = os.path.abspath(pdf_arg) if pdf_arg else os.path.join(rel, r["pdf"]["nome"])
+    elif pdf_arg and os.path.isfile(pdf_arg) and not NAO_RELATORIO.search(os.path.basename(pdf_arg)):
+        caminho_pdf = os.path.abspath(pdf_arg)
+        if minutas and not os.path.isfile(os.path.join(rel, "medicao-entrega.json")):
+            try:
+                rd = PdfReader(caminho_pdf)
+                txt_pdf = "\n".join((pg.extract_text() or "") for pg in rd.pages)
+                alvo = tokens(corpo(txt_pdf))
+                tp = os.stat(caminho_pdf).st_mtime
+                med = [(versao(m), os.stat(os.path.join(rel, m)).st_mtime <= tp + TOL,
+                        *comparar(texto_minuta(os.path.join(rel, m)), alvo)) for m in minutas]
+                antes = [x for x in med if x[1]]
+                v1, ult = med[0], (antes[-1] if antes else med[-1])
+                with open(caminho_pdf, "rb") as fp:
+                    sha = hashlib.sha256(fp.read()).hexdigest()
+                gravar(ws, {
+                    "schema": SCHEMA, "caso": caso,
+                    "pdf": {"nome": os.path.basename(caminho_pdf), "sha256": sha, "paginas": len(rd.pages),
+                            "palavras": len(alvo), "data": datetime.datetime.fromtimestamp(tp).isoformat(timespec="seconds")},
+                    "primeira": {"versao": v1[0], "mantido": round(v1[2], 1)},
+                    "ultima": {"versao": ult[0], "mantido": round(ult[2], 1), "novo": round(ult[3], 1)} if ult else None,
+                    "versoes_antes_da_entrega": len(antes) or len(med),
+                    "gerado_em": datetime.datetime.now().isoformat(timespec="seconds"),
+                })
+            except Exception:
+                pass
+    if not caminho_pdf:
+        return {"removidos": [], "preservada": None, "versao_preservada": None}
+
+    v_preservar = None
+    m_pdf = re.search(r"-v(\d+)\.pdf$", os.path.basename(caminho_pdf), re.I)
+    if m_pdf:
+        v_cand = int(m_pdf.group(1))
+        if any(versao(m) == v_cand for m in minutas) or any(int(re.search(r"-v(\d+)\.docx$", d, re.I).group(1)) == v_cand for d in docxs_v):
+            v_preservar = v_cand
+    if v_preservar is None and r and r.get("ultima"):
+        v_preservar = int(r["ultima"]["versao"])
+    if v_preservar is None:
+        if minutas:
+            v_preservar = versao(minutas[-1])
+        elif docxs_v:
+            v_preservar = int(re.search(r"-v(\d+)\.docx$", docxs_v[-1], re.I).group(1))
+    if v_preservar is None:
+        return {"removidos": [], "preservada": None, "versao_preservada": None}
+
+    removidos = []
+    for f in minutas:
+        if versao(f) != v_preservar:
+            try:
+                os.remove(os.path.join(rel, f))
+                removidos.append(f)
+            except OSError:
+                pass
+    for f in docxs_v:
+        v_d = int(re.search(r"-v(\d+)\.docx$", f, re.I).group(1))
+        if v_d != v_preservar:
+            try:
+                os.remove(os.path.join(rel, f))
+                removidos.append(f)
+            except OSError:
+                pass
+    preservada = f"minuta-v{v_preservar:02d}.md" if any(versao(m) == v_preservar for m in minutas) else None
+    return {"removidos": removidos, "preservada": preservada, "versao_preservada": v_preservar}
 
 
 def media(v):
@@ -221,6 +317,7 @@ def main():
     ap.add_argument("--todos", action="store_true", help="todos os casos com minuta e PDF, mais o agregado")
     ap.add_argument("--pdf", help="PDF entregue (substitui a busca; só com um caso)")
     ap.add_argument("--gravar", action="store_true", help="grava casos\\<ID>\\03-relatorios\\medicao-entrega.json")
+    ap.add_argument("--limpar-anteriores", action="store_true", help="após gravar a medição, apaga minutas/DOCXs anteriores preservando a base do PDF")
     a = ap.parse_args()
     if bool(a.id) == a.todos:
         erro("informe o ID do caso ou --todos (um dos dois)")
@@ -231,7 +328,7 @@ def main():
     if a.id:
         if not re.fullmatch(r"[\w.\-]+", a.id):
             erro(f"ID de caso inválido: {a.id}")
-        if not os.path.isdir(os.path.join(ws, "casos", a.id)):
+        if not os.path.isdir(pasta_caso(ws, a.id)):
             erro(f"caso não encontrado: {a.id}")
         if a.pdf and not os.path.isfile(a.pdf):
             erro(f"PDF não encontrado: {a.pdf}")
@@ -240,8 +337,10 @@ def main():
             erro(f"{a.id}: {motivo}" + (" de relatório de investigação (casos\\<ID>\\03-relatorios ou pasta da O.S.)"
                                          if motivo == "sem PDF" else " em 03-relatorios"))
         print(linha(r))
-        if a.gravar:
+        if a.gravar or a.limpar_anteriores:
             gravar(ws, r)
+        if a.limpar_anteriores:
+            limpar_minutas_anteriores(ws, a.id, a.pdf)
         return 0
 
     pasta = os.path.join(ws, "casos")
@@ -249,6 +348,8 @@ def main():
     for caso in sorted(os.listdir(pasta) if os.path.isdir(pasta) else []):
         if not os.path.isdir(os.path.join(pasta, caso)):
             continue
+        if caso.endswith("-entregue"):
+            caso = caso[:-len("-entregue")]  # PE01: o resultado traz o ID, não o nome da pasta
         r, motivo = medir(ws, caso)
         if r:
             print(linha(r))

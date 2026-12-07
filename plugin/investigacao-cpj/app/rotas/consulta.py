@@ -525,14 +525,23 @@ def api_pesquisa_pessoas():
             "objeto", "local", "data"
         )
     }
+    origem = request.args.get("origem") or None
     try:
-        ps, oc = R.pesquisa_relacional(f, origem=request.args.get("origem") or None)
+        ps, oc = R.pesquisa_relacional(f, origem=origem)
+        try:  # a busca nos autos falha isolada: não descarta os registros já encontrados
+            tr, aviso_tr = R.trechos_pesquisa(f, origem=origem)
+        except (ValueError, sqlite3.DatabaseError):
+            tr, aviso_tr = [], "Busca nos autos indisponível no momento; os registros acima não foram afetados."
     except FileNotFoundError:
-        return jsonify({"pessoas": [], "ocorrencias": [], "aviso": "Base ainda vazia."})
+        return jsonify({"pessoas": [], "ocorrencias": [], "trechos": [], "aviso": "Base ainda vazia."})
     except ValueError as e:
         return jsonify({"erro": str(e)}), 400
     auditar("pesquisa_pessoas", json.dumps({k: v for k, v in f.items() if v}, ensure_ascii=False)[:300])
-    return jsonify({"pessoas": ps, "ocorrencias": oc, "aviso": None if ps or oc else "Nenhum resultado."})
+    return jsonify({"pessoas": ps, "ocorrencias": oc, "trechos": tr, "aviso_trechos": aviso_tr,
+                    "aviso": None if ps or oc or tr else "Nenhum resultado."})
+
+
+LIMITE_ENTIDADES_BUSCA = 500  # um telefone de central chega a 230 mil ocorrências e trava o navegador
 
 
 @bp_consulta.get("/api/busca")
@@ -544,16 +553,21 @@ def api_busca():
     try:
         tipo = request.args.get("tipo") or None
         caso = request.args.get("caso") or None
-        trechos, aviso = R.buscar(q, caso=caso, tipo=tipo, n=int(request.args.get("n") or 25))
+        n = int(request.args.get("n") or 25)
+        # identificador: procura todas as grafias usuais (o FTS não acha "XXXXXXXXXXX" em "XXX.XXX.XXX-XX")
+        ident = R.expressao_identificador(q)
+        trechos, aviso = (R.buscar(ident, caso=caso, tipo=tipo, n=n, fts=True) if ident
+                          else R.buscar(q, caso=caso, tipo=tipo, n=n))
+        placa = re.fullmatch(R.RE_PLACA, q)
         ents = (
-            R.entidade(q)
-            if (len(re.sub(r"\D", "", q)) >= 6 or "@" in q or re.fullmatch(r"[A-Za-z]{3}-?\d[A-Za-z0-9]\d{2}", q))
+            R.entidade(q, tipo="PLACA" if placa else None, caso=caso, limite=LIMITE_ENTIDADES_BUSCA + 1)
+            if (len(re.sub(r"\D", "", q)) >= 6 or "@" in q or placa)
             else []
         )
-        if caso:
-            ents = [e for e in ents if e["caso"] == caso]
+        truncado = len(ents) > LIMITE_ENTIDADES_BUSCA
         auditar("pesquisa_texto", q[:200])
-        return jsonify({"trechos": trechos, "entidades": ents, "aviso": aviso})
+        return jsonify({"trechos": trechos, "entidades": ents[:LIMITE_ENTIDADES_BUSCA],
+                        "entidades_truncado": truncado, "aviso": aviso})
     except FileNotFoundError:
         return jsonify({"trechos": [], "entidades": [], "aviso": "Índice ainda não criado — processe um caso primeiro."})
     except ValueError as e:

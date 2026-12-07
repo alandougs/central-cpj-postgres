@@ -16,7 +16,7 @@ Endereço e telefones da CPJ; data (texto fixo, atualizado por `data_rodape`); "
 |---|---|---|---|
 | 1 | RELATÓRIO DE INVESTIGAÇÃO | centralizado, negrito, 16 pt | — |
 | 2 | Ordem de Serviço: … | negrito | `ordem_servico` |
-| 3 | Referência: IPe nº <número> / Processo nº <número> (DETERMINAÇÃO DO DELEGADO, 30/09/2026: SOMENTE o número do Inquérito Policial Eletrônico e do Processo Judicial; NUNCA colocar BO nem IP local) | negrito | `referencia` |
+| 3 | Referência: <número CNJ do processo judicial digital> (determinação do investigador, 25/11/2026: só o número CNJ, conferido nos autos; IPe, BO e IP local ficam fora) | negrito | `referencia` |
 | 4 | Natureza: {tipificação que constar nos autos} | negrito | `natureza` |
 | 5 | Investigado (s): … | negrito | `investigados` |
 | 6 | Vítima(s): … | negrito | `vitimas` |
@@ -37,3 +37,5 @@ Endereço e telefones da CPJ; data (texto fixo, atualizado por `data_rodape`); "
 - **Resumo dos fatos:** resumir os fatos investigados (BO, autos, IP, quebras de sigilo bancário/fiscal etc.) em **brevíssima síntese**; se declarado, descrever o que foi solicitado na Ordem de Serviço pela autoridade policial.
 - **Diligências realizadas:** elencar e descrever as diligências, dados analisados e obtidos; qualificação (nome, RG, CPF, filiação, naturalidade, endereços, telefone); **cruzar dados**; **percorrer o caminho do dinheiro (vítima, conta de passagem, até chegar ao destinatário)**, identificando supostos autores; **elaborar planilha** se necessário à demonstração da dinâmica financeira; analisar e descrever fotos ou vídeos.
 - **Conclusão:** breve descrição do resultado. Sugestão de providências **delimitada ao objetivo da Ordem de Serviço e ao escopo da investigação** (ex.: em caso especial e cabível, representação por quebra de sigilo bancário/fiscal do investigado; busca e apreensão domiciliar quando preenchidos os requisitos) — **sempre ponderar; preferível não sugerir, deixando o delegado atuar em sua discricionariedade.**
+
+Nos pontos que alteram, prevalecem sobre estas instruções as lições de 02/12/2026 e 04/12/2026 em `calibracao\licoes-aprendidas.md`: a vítima não é qualificada e a qualificação que já consta dos autos não se repete; a Conclusão não diz que a qualificação não foi obtida quando ela consta do relatório; o texto é humanizado, conciso, direto, objetivo e claro, sem informação redundante ou dispensável.

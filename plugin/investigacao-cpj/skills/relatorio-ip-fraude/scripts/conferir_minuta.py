@@ -30,7 +30,7 @@ Código de saída: diagnostico -> sempre 0; entrega -> 1 se houver achado BLOQUE
 BLOQUEIA
   PENDENTE            texto-guia do modelo / campo pendente ({...}, [local, Estado], PREENCHER, XXX, [PENDENTE])
   CABECALHO_AUSENTE   campo do cabeçalho lido pelo gerar_docx.py vazio ou ausente
-  REFERENCIA_INVALIDA referencia com BO ou IP local, ou sem IPe/Processo (regra 13: só "IPe nº … / Processo nº …")
+  REFERENCIA_INVALIDA referencia com BO ou IP local, ou sem o número CNJ do processo (determinação de 25/11/2026)
   SECAO_AUSENTE       "## RESUMO DOS FATOS", "## DILIGÊNCIAS REALIZADAS" ou "## CONCLUSÃO" ausente ou vazia
   PAGINA_INEXISTENTE  "pág. N" que não existe em nenhum documento extraído do caso
   NAO_LOCALIZADO      CPF/CNPJ, chave Pix, agência/conta, telefone, placa, ID de transação ou valor R$
@@ -38,7 +38,10 @@ BLOQUEIA
   OUTRA_PAGINA        o dado aparece, mas só em página diferente da citada
   SEM_REFERENCIA      frase (ou linha de tabela) com dado verificável sem nenhuma citação de pág./fls.
   SEM_EXTRACAO        o caso não tem transcricao.md: nada pode ser conferido
+  FLUXO_*             regra 25 (caminho do dinheiro da vítima, fluxograma obrigatório): ver conferir_fluxo.py;
+                      conferido quando há ID do caso ou --fluxo
 REVISAR (não bloqueia)
+  QUALIFICACAO_A_INSERIR  "[INSERIR QUALIFICAÇÃO: NOME]" (regra 26): qualificação a levantar pelo investigador
   PAGINA_PENDENTE / PAGINA_CONFERIR   cita página pendente de transcrição visual / a conferir na imagem
   DIGITO_INCERTO      "[dígito incerto]" ou dado com "?"
   AUTORIA_AFIRMATIVA  linguagem de autoria/culpa afirmativa sem "em tese", "investigado(a)", "há indícios"
@@ -49,10 +52,16 @@ REVISAR (não bloqueia)
   SECAO_DESCONHECIDA  "## Título" fora das três seções: o gerar_docx.py descarta esse conteúdo
   GENERO_DELEGADO     delegado_genero ausente ou diferente de M/F (regra 10)
   CABECALHO_INCOMPLETO  data_rodape ausente (o rodapé do DOCX fica com a data do modelo)
+OK (lista "conferidos")
+  CONFIRMADO          dado encontrado no texto da página citada
+  CALCULO_CONFERIDO   valor ausente de todas as páginas, demonstrado na mesma frase como "R$ a + R$ b (+ ...) =
+                      R$ c" ou "R$ a - R$ b = R$ c", conta exata em Decimal e cada parcela confirmada na página
+                      citada (dígito incerto nunca entra)
 
 Comparação: números só pelos dígitos (máscara * e dígito incerto ? valem como curinga); valores em
-Decimal a partir de "R$ 1.234,56". O script nunca completa, deduz ou corrige dado e nunca altera a minuta
-(o SHA-256 é conferido antes e depois). É a primeira passagem, automática: não substitui a leitura humana
+Decimal a partir de "R$ 1.234,56" e, na página, também da notação de planilha "299.8" / "151.63" (ponto
+seguido de 1 ou 2 dígitos e nada encostado; "1.299" continua milhar). O script nunca completa, deduz ou
+corrige dado e nunca altera a minuta (o SHA-256 é conferido antes e depois). É a primeira passagem, automática: não substitui a leitura humana
 nem a conferência da imagem da página.
 """
 import argparse
@@ -90,6 +99,17 @@ def ws_padrao():
                      "(a que contém as pastas casos e modelos).")
 
 
+SUFIXO_ENTREGUE = "-entregue"  # PE01: mesmo contrato de caso.caminho (base-cpj/scripts/caso.py)
+
+
+def pasta_caso(ws, id_):
+    """Pasta real do caso em <ws>\\casos: <ID> ou, com baixa, <ID>-entregue. Sem pasta, <ID>."""
+    id_ = id_[:-len(SUFIXO_ENTREGUE)] if id_.endswith(SUFIXO_ENTREGUE) else id_
+    base = os.path.join(ws, "casos", id_)
+    entregue = base + SUFIXO_ENTREGUE
+    return entregue if not os.path.isdir(base) and os.path.isdir(entregue) else base
+
+
 # ---------- regras ----------
 SECOES = ["RESUMO DOS FATOS", "DILIGÊNCIAS REALIZADAS", "CONCLUSÃO"]  # como no gerar_docx.py
 CABECALHO = ["ordem_servico", "referencia", "natureza", "investigados", "vitimas", "local", "data_fatos",
@@ -107,6 +127,7 @@ RE_PENDENTES = [
     (re.compile(r"\bDD/MM/AAAA\b|\bAAAA-MM-DD\b"), "data em formato de modelo"),
 ]
 RE_PREENCHER_MIN = re.compile(r"[\[(]\s*preencher[^\])\n]*[\])]", re.I)
+RE_QUALIFICACAO = re.compile(r"\[INSERIR\s+QUALIFICA[^\]\n]*\]", re.I)  # regra 26 (FL01); mesmo padrão do gerar_docx.py
 
 D = r"[\d?*]"  # dígito, dígito incerto (?) ou máscara (*)
 PADROES = [  # (tipo, regex, grupo com o dado)
@@ -162,22 +183,21 @@ def sem_acento(s):
 
 RE_REF_BO = re.compile(r"\b(?:b\.?\s?o\.?|boletim|rdo|registro\s+digital)\b", re.I)
 RE_REF_IP_LOCAL = re.compile(r"\bIP\b(?!\s*e)|inqu[ée]rito\s+policial(?!\s+eletr)", re.I)
-RE_REF_IPE = re.compile(r"\bIPe\b\s*(?:n[º°o.]*\s*)?\S*\d", re.I)
+RE_REF_CNJ = re.compile(r"\b\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4}\b")
 RE_REF_PROC = re.compile(r"\bprocesso\b\s*(?:n[º°o.]*\s*)?\S*\d", re.I)
 
 
 def problemas_referencia(ref):
-    """Regra 13 (determinação de 30/09/2026): só IPe e Processo; nunca BO nem IP local."""
+    """Determinação de 25/11/2026 (RF01): só o número CNJ do processo; nunca BO nem IP local.
+    O IPe deixou de ser exigido; referência antiga 'IPe nº … / Processo nº …' continua aceita."""
     r = sem_acento(ref)
     p = []
     if RE_REF_BO.search(r):
-        p.append("referência com número de BO: usar somente 'IPe nº … / Processo nº …'")
+        p.append("referência com número de BO: usar somente o número CNJ do processo")
     if RE_REF_IP_LOCAL.search(r):
-        p.append("referência com número de IP local: usar somente 'IPe nº … / Processo nº …'")
-    if not RE_REF_IPE.search(r):
-        p.append("referência sem número do IPe")
-    if not RE_REF_PROC.search(r):
-        p.append("referência sem número do Processo Judicial")
+        p.append("referência com número de IP local: usar somente o número CNJ do processo")
+    if not (RE_REF_CNJ.search(r) or RE_REF_PROC.search(r)):
+        p.append("referência sem o número CNJ do processo judicial")
     return p
 
 
@@ -203,6 +223,9 @@ def fmt_brl(v):
 # ---------- transcrição ----------
 RE_TOKEN_NUM = re.compile(r"[\d*?(](?:[\d*?.\-/()]|\s(?=[\d*?(]))*")
 RE_MOEDA_PAG = re.compile(r"(?<![\d.,])((?:\d{1,3}(?:[.\s]\d{3})+|\d+),\d{2})(?!\d)")
+# notação de planilha (299.8, 151.63): ponto + 1 ou 2 dígitos, nada encostado; não pega 1.299, 12.345,
+# 10.123.456, 15.11.2026, hora 17:15:47.12, 12.5% nem v1.2
+RE_DECIMAL_PAG = re.compile(r"(?<![\w.,])(?<!\d:)(\d+)\.(\d{1,2})(?![\w.,%])")
 
 
 def indexar_pagina(texto):
@@ -211,6 +234,7 @@ def indexar_pagina(texto):
     for nome, t in (("exato", texto), ("ocr", texto.translate(OCR))):
         nums = ["".join(c for c in m.group(0) if c.isdigit() or c in "*?") for m in RE_TOKEN_NUM.finditer(t)]
         valores = {v for v in (dec_brl(m.group(1)) for m in RE_MOEDA_PAG.finditer(t)) if v is not None}
+        valores |= {Decimal(f"{m.group(1)}.{m.group(2)}") for m in RE_DECIMAL_PAG.finditer(t)}
         formas[nome] = {"nums": [n for n in nums if n], "valores": valores,
                         "alnum": re.sub(r"[^0-9A-Z]", "", sem_acento(t).upper()),
                         "min": re.sub(r"\s+", "", t.lower())}
@@ -517,7 +541,9 @@ def citacoes(txt):
 
 
 def extrair_dados(txt):
-    t = RE_PAG.sub(lambda m: " " * len(m.group(0)), txt)
+    # Delimitadores de negrito não são dígitos mascarados. Preserve máscaras internas.
+    t = re.sub(r"(?<![\\\w*])\*\*(?=[^\s*])(.+?)(?<=[^\s*])\*\*(?!\*)", r"\1", txt)
+    t = RE_PAG.sub(lambda m: " " * len(m.group(0)), t)
     t = RE_FLS.sub(lambda m: " " * len(m.group(0)), t)
     usados, out = [], []
     for tipo, rx, g in PADROES:
@@ -602,6 +628,10 @@ def conferir(caminho_minuta, docs, totais, mapa=None):
                 vistos.append((a0, b0))
                 add("BLOQUEIA", "PENDENTE", i, f"{desc}: preencher com dado dos autos ou retirar", dado=m.group(0),
                     trecho=ln.strip())
+        # regra 26: qualificação a levantar é aviso ao investigador (vermelho no DOCX), não pendência que bloqueia
+        for m in RE_QUALIFICACAO.finditer(ln):
+            add("REVISAR", "QUALIFICACAO_A_INSERIR", i, "qualificação a levantar pelo investigador (sai em CAIXA ALTA, "
+                "negrito e vermelho no DOCX)", dado=m.group(0), trecho=ln.strip())
 
     # 2. cabeçalho
     if not tem_fm:
@@ -716,6 +746,39 @@ def eh_calculo(dado, valores_unidade, ctx_vals, totais):
     return v in cands
 
 
+_V_CONTA = r"(?:\d{1,3}(?:\.\d{3})+|\d+),[\d?]{2}(?![\d?])"
+RE_CONTA = re.compile(rf"R\$\s*{_V_CONTA}(?:\s*[+\-−]\s*R\$\s*{_V_CONTA})+\s*=\s*R\$\s*{_V_CONTA}")
+RE_TERMO_CONTA = re.compile(rf"([+\-−=]?)\s*R\$\s*({_V_CONTA})")
+
+
+def conta_conferida(dado, u, alvo):
+    """Conta explícita na unidade ('R$ a + R$ b (+ ...) = R$ c' ou 'R$ a - R$ b = R$ c') com c = dado,
+    aritmética exata em Decimal e cada parcela confirmada no texto da página citada. Retorna a conta
+    ('a + b = c') ou '' (falha fechada; dígito incerto nunca entra)."""
+    v = dec_brl(dado)
+    if "?" in dado or v is None:
+        return ""
+    for m in RE_CONTA.finditer(u):
+        if "?" in m.group(0):
+            continue
+        *parcelas, (op_res, res) = RE_TERMO_CONTA.findall(m.group(0))
+        ops = {op for op, _ in parcelas[1:]}
+        if op_res != "=" or dec_brl(res) != v:
+            continue
+        vals = [dec_brl(p) for _, p in parcelas]
+        if ops == {"+"}:
+            total, sinal = sum(vals), " + "
+        elif len(parcelas) == 2 and ops <= {"-", "−"}:
+            total, sinal = vals[0] - vals[1], " − "
+        else:
+            continue
+        if total != v:
+            continue
+        if all(any(procura("valor", "R$ " + p, d["indice"][pg]["exato"]) for d, pg in alvo) for _, p in parcelas):
+            return sinal.join(p for _, p in parcelas) + " = " + res
+    return ""
+
+
 def avaliar(u, nl, sec, herdada, ctx_vals, docs, existentes, totais, add, mapa=None):
     pags, fls = citacoes(u)
     if not pags and not fls and herdada:
@@ -788,6 +851,11 @@ def avaliar(u, nl, sec, herdada, ctx_vals, docs, existentes, totais, add, mapa=N
         outras = sorted({f"{d['doc']} p. {p}" for d in docs for p in d["paginas"]
                          if procura(tipo, dado, d["indice"][p]["exato"])
                          or procura(tipo, dado, d["indice"][p]["ocr"], True)})
+        conta = conta_conferida(dado, u, alvo) if tipo == "valor" and not outras else ""
+        if conta:
+            add("OK", "CALCULO_CONFERIDO", nl, f"{conta} conferido em código; parcelas confirmadas na página citada",
+                **base)
+            continue
         if tipo == "valor" and not outras and eh_calculo(dado, valores_unidade, ctx_vals, totais):
             add("REVISAR", "CALCULO", nl, "valor não consta dos autos, mas confere com soma/diferença de valores "
                 "citados ou com total do fluxo-financeiro.csv: demonstrar o cálculo", **base)
@@ -892,7 +960,7 @@ def main():
                 ws = ws_padrao()
             except SystemExit as e:
                 erro(str(e))
-            base = os.path.join(ws, "casos", a.id)
+            base = pasta_caso(ws, a.id)
             if not os.path.isdir(base):
                 erro(f"caso não encontrado: {base}")
     elif not (a.minuta and a.extracao):
@@ -924,6 +992,19 @@ def main():
         erro("Fonte da conferência inválida ou fora da extração do próprio caso; confira links e junções.")
     mapa = carregar_mapa_fls(minuta, docs)
     meta, achados, conferidos = conferir(minuta, docs, totais_fluxo(fluxo), mapa)
+    # FL01 (regra 25): caminho do dinheiro da vítima e fluxograma obrigatório, sempre que houver caso (ID) ou CSV.
+    if a.id or a.fluxo:
+        csv_fluxo = fluxo
+        if not csv_fluxo and a.minuta:  # como o gerar_docx.py: o caso da própria minuta (<caso>/03-relatorios/minuta)
+            csv_fluxo = os.path.join(os.path.dirname(os.path.dirname(minuta)), "02-analise", "fluxo-financeiro.csv")
+        if not csv_fluxo:
+            try:
+                csv_fluxo = os.path.join(pasta_caso(ws_padrao(), a.id), "02-analise", "fluxo-financeiro.csv")
+            except SystemExit:
+                csv_fluxo = None
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import conferir_fluxo
+        achados += conferir_fluxo.verificar(csv_fluxo, meta)
     if sha256(minuta) != hash_antes:  # salvaguarda: este script só lê a minuta
         erro("a minuta mudou durante a conferência; rode de novo")
 

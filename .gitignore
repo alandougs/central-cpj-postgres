@@ -39,6 +39,7 @@ __pycache__/
 *.docx
 *.pdf
 *.png
+!plugin/investigacao-cpj/app/static/vendor/leaflet/images/*.png
 *.jpg
 *.jpeg
 *.patch

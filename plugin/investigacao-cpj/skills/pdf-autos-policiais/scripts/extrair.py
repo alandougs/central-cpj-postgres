@@ -74,6 +74,10 @@ ap.add_argument("--texto-misto", type=int, default=600, help="abaixo disso (sem 
 ap.add_argument("--sem-reaproveitar", action="store_true", help="não busca o mesmo PDF já extraído em outro caso")
 ap.add_argument("--workers", type=int, choices=(1, 2), default=2, help="processos OCR simultâneos (máximo 2); PDFium permanece sequencial")
 ap.add_argument("--espera-trava", type=float, default=30, help="segundos de espera por outro extrator do mesmo documento (0 a 300)")
+ap.add_argument("--segunda-leitura", action="store_true",
+                help="segunda leitura local (400 dpi, OpenCV, Tesseract + RapidOCR, dígito a dígito) das páginas fracas ou com dado crítico; ver ocr_reforcado.py")
+ap.add_argument("--segunda-leitura-paginas", default="", help="restringe a segunda leitura a estas páginas (ex.: 3,7-9)")
+ap.add_argument("--segunda-leitura-forcar", action="store_true", help="refaz a segunda leitura de páginas já lidas")
 a = ap.parse_args()
 if not 0 <= a.espera_trava <= 300:
     ap.error("--espera-trava deve estar entre 0 e 300 segundos")
@@ -303,11 +307,13 @@ with trava_extracao(a.saida, a.espera_trava):
         return (round(sum(confs) / len(confs), 1) if confs else 0.0), texto_de_data(d)
 
 
-    def registrar(reg, flag=None, visual_hash=None):
+    def registrar(reg, flag=None, visual_hash=None, segunda=None):
         num = reg["pagina"]
         obj = {"reg": reg, "flag": flag}
         if visual_hash is not None:
             obj["visual_sha256"] = visual_hash
+        if segunda:  # resultado da segunda leitura (MQ10) sobrevive à retomada pelo checkpoint
+            obj["segunda_leitura"] = segunda
         checkpoints["paginas"][str(num)] = obj
         estado.gravar(a.saida, checkpoints)
         paginas.append(reg)
@@ -352,6 +358,8 @@ with trava_extracao(a.saida, a.espera_trava):
                     visual = ler_transcricao_visual(tv)
                     if visual is not None:
                         visual_hash = hashlib.sha256(visual.encode("utf-8")).hexdigest()
+                        # MQ11: dupla leitura que não confirmou os números mantém a página a conferir
+                        flag_visual = "conferir" if re.search(r"dupla leitura: (?:divergente|sem_confirmacao)\b", visual[:800]) else None
                         if anterior and anterior.get("visual_sha256") == visual_hash:
                             reg = anterior["reg"]
                             reaproveitadas += 1
@@ -361,7 +369,7 @@ with trava_extracao(a.saida, a.espera_trava):
                                     "texto": txt + "\n\n[Transcrição visual complementar]\n" + visual}
                                    if len(texto_util(txt)) >= a.min_chars else
                                    {"pagina": num, "metodo": "transcricao-visual-llm", "texto": visual})
-                        registrar(reg, visual_hash=visual_hash)
+                        registrar(reg, flag_visual, visual_hash=visual_hash)
                         continue
                     # Remover uma transcrição também invalida o registro visual anterior.
                     if anterior and anterior["reg"]["metodo"] in ("texto-nativo+transcricao-visual", "transcricao-visual-llm"):
@@ -370,7 +378,7 @@ with trava_extracao(a.saida, a.espera_trava):
                         reg, flag = anterior["reg"], anterior.get("flag")
                         if flag in ("conferir", "pendente") and not os.path.exists(os.path.join(dir_png, f"p{num:04d}.png")):
                             with renderizar(pag) as img: salvar_png(img, num)
-                        registrar(reg, flag)
+                        registrar(reg, flag, segunda=anterior.get("segunda_leitura"))
                         reaproveitadas += 1
                         continue
                     with closing(pag.get_textpage()) as textpage: txt = textpage.get_text_range().strip()
@@ -394,6 +402,22 @@ with trava_extracao(a.saida, a.espera_trava):
             for futuro in fila_ocr: registrar(*futuro.result())
     finally:
         pdf.close()
+    if a.segunda_leitura:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import ocr_reforcado
+        res_seg = ocr_reforcado.reforcar_documento(
+            a.pdf, a.saida, checkpoints, assinatura, forcar=a.segunda_leitura_forcar,
+            apenas=ocr_reforcado.parse_paginas(a.segunda_leitura_paginas), workers=a.workers,
+            progresso=lambda i, t, p: print(f"segunda-leitura {i}/{t} (página {p})", file=sys.stderr, flush=True))
+        if res_seg["indisponiveis"]:
+            print("ATENÇÃO: SEGUNDA LEITURA INDISPONÍVEL (FALTA TESSERACT COM O IDIOMA OU RAPIDOCR). AS PÁGINAS "
+                  + ", ".join(map(str, res_seg["indisponiveis"])) + " CONTINUAM A CONFERIR.", file=sys.stderr, flush=True)
+        if res_seg["lidas"]:
+            estado.gravar(a.saida, checkpoints)
+            todas = checkpoints["paginas"]
+            paginas = [todas[str(i)]["reg"] for i in range(1, n + 1)]
+            conferir = [i for i in range(1, n + 1) if todas[str(i)].get("flag") == "conferir"]
+            pendentes = [i for i in range(1, n + 1) if todas[str(i)].get("flag") == "pendente"]
     paginas.sort(key=lambda p: p["pagina"])
     pendentes.sort()
     conferir.sort()
@@ -410,7 +434,9 @@ with trava_extracao(a.saida, a.espera_trava):
     for p in paginas:
         extra = f" | confiança OCR {p['confianca_media']}%" if "confianca_media" in p else ""
         alerta = " | ⚠ CONFERIR" if p["pagina"] in conferir else ""
-        corpo += [f"---", f"## Página {p['pagina']}", f"<!-- método: {p['metodo']}{extra}{alerta} -->", "", p["texto"], ""]
+        seg = checkpoints["paginas"].get(str(p["pagina"]), {}).get("segunda_leitura")
+        marca_seg = f" | 2ª leitura: {seg['decisao']}" if seg else ""
+        corpo += [f"---", f"## Página {p['pagina']}", f"<!-- método: {p['metodo']}{extra}{alerta}{marca_seg} -->", "", p["texto"], ""]
     with open(os.path.join(a.saida, "transcricao.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(cab + corpo))
 
@@ -425,5 +451,26 @@ with trava_extracao(a.saida, a.espera_trava):
            "pendentes_transcricao_visual": pendentes, "conferir_visualmente": conferir, "paginas_reaproveitadas": reaproveitadas,
            "checkpoints_reutilizados": reaproveitadas, "ocr_workers": min(a.workers, ocr_jobs),
            "ordens_servico": ordens_extraidas}
+    if a.segunda_leitura or any("segunda_leitura" in o for o in checkpoints["paginas"].values()):
+        import ocr_reforcado
+        resumo_seg = ocr_reforcado.resumo(checkpoints["paginas"])
+        if resumo_seg:
+            rel["segunda_leitura"] = resumo_seg  # campo novo; conferir_visualmente e pendentes_transcricao_visual não mudam de contrato
     estado.atualizar(a.saida, "relatorio", rel)
+    if os.environ.get("CPJ_AUTO_INDEXAR_PELO_CHAMADOR") != "1" and os.environ.get("CPJ_SEM_AUTO_INDEXAR") != "1":
+        try:
+            import subprocess
+            p_ext = os.path.dirname(os.path.abspath(a.saida))
+            p_caso = os.path.dirname(p_ext)
+            p_casos = os.path.dirname(p_caso)
+            ws_cand = os.path.dirname(p_casos)
+            s_idx = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../base-cpj/scripts/indexar.py"))
+            if (os.path.basename(p_ext) == "01-extracao" and os.path.basename(p_casos) == "casos"
+                    and os.path.isfile(os.path.join(p_caso, "caso.json"))
+                    and os.path.isdir(os.path.join(ws_cand, "modelos")) and os.path.isfile(s_idx)):
+                subprocess.run([sys.executable, s_idx, "--embeddings"],
+                               env=dict(os.environ, CPJ_WORKSPACE=ws_cand, PYTHONIOENCODING="utf-8"),
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        except Exception as e_idx:
+            print(f"AVISO: indexação RAG automática após extração falhou: {e_idx}", file=sys.stderr)
     print(json.dumps(rel, ensure_ascii=False, indent=2))

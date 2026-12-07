@@ -165,6 +165,10 @@ class Auth:
 
     def listar(self): return [self.publico(k, v) for k, v in sorted(self._ler()["usuarios"].items())]
 
+    def nomes_e_cpfs(self):
+        """Nome e CPF completo por login; só para documentos administrativos (relatório de produção)."""
+        return {k: {"nome": v.get("nome") or k, "cpf": v.get("cpf") or ""} for k, v in self._ler()["usuarios"].items()}
+
     def obter(self, login):
         u = self._ler()["usuarios"].get(login)
         return self.publico(login, u) if u and u.get("ativo", True) else None

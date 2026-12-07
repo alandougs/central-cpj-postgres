@@ -5,7 +5,18 @@ import datetime
 import html
 import io
 import re
+import unicodedata
 from urllib.parse import urlencode
+
+
+def _normalizar(texto):
+    sem_acento = unicodedata.normalize("NFKD", str(texto or "")).encode("ascii", "ignore").decode()
+    return " ".join(sem_acento.casefold().split())
+
+
+def _cpf(valor):
+    d = re.sub(r"\D", "", str(valor or ""))
+    return f"{d[:3]}.{d[3:6]}.{d[6:9]}-{d[9:]}" if len(d) == 11 else ""
 
 
 def _data(valor):
@@ -18,9 +29,13 @@ def _data(valor):
 
 
 def preparar(casos, inicio, fim, usuarios, config):
+    """usuarios: login -> {"nome", "cpf"}. O investigador configurado recebe o CPF do único cadastro de mesmo nome."""
     di, df = _data(inicio), _data(fim)
     if not di or not df or di > df:
         raise ValueError("Informe datas válidas de início e fim, com início anterior ou igual ao fim.")
+    investigador = config.get("investigador")
+    homonimos = [u for u in usuarios.values() if investigador and _normalizar(u.get("nome")) == _normalizar(investigador)]
+    cpf_investigador = homonimos[0].get("cpf") if len(homonimos) == 1 else ""
     linhas, sem_data = [], 0
     for c in casos:
         if c.get("status") != "entregue":
@@ -37,13 +52,18 @@ def preparar(casos, inicio, fim, usuarios, config):
         rel = next((r for r in reversed(relatorios) if entregue and nome(r.get("arquivo")) == entregue),
                    relatorios[-1] if relatorios else {})
         responsavel = c.get("responsavel") or ""
-        policial = (usuarios.get(responsavel) or responsavel) if responsavel else config.get("investigador")
+        if responsavel:
+            usuario = usuarios.get(responsavel) or {}
+            policial, cpf = usuario.get("nome") or responsavel, usuario.get("cpf")
+        else:
+            policial, cpf = investigador, cpf_investigador
         linhas.append({
             "os": c.get("ordem_servico") or c.get("id") or "Não informada",
             "data_relatorio": (_data(rel.get("data")) or None),
             "cumprimento": cumprimento,
             "natureza": c.get("natureza") or "Não informada",
             "policial": policial or "Não informado",
+            "cpf": _cpf(cpf) if policial else "",
         })
     linhas.sort(key=lambda r: (r["cumprimento"], r["os"]))
     return {"inicio": di, "fim": df, "linhas": linhas, "total": len(linhas),
@@ -59,8 +79,9 @@ def html_relatorio(dados):
     e = lambda valor: html.escape(str(valor), quote=True)
     linhas = "".join(
         "<tr>" + "".join(f"<td>{e(v)}</td>" for v in (
-            r["os"], _br(r["data_relatorio"]), _br(r["cumprimento"]), r["natureza"], r["policial"]
-        )) + "</tr>" for r in dados["linhas"]
+            r["os"], _br(r["data_relatorio"]), _br(r["cumprimento"]), r["natureza"]
+        )) + f"<td>{e(r['policial'])}" + (f'<br><span class="cpf">CPF {e(r["cpf"])}</span>' if r["cpf"] else "")
+        + "</td></tr>" for r in dados["linhas"]
     )
     resumo = " · ".join(f"{e(n)}: {v}" for n, v in dados["naturezas"].items())
     aviso = (f'<p class="aviso">Há {dados["sem_data"]} O.S. com status entregue sem data de cumprimento válida; '
@@ -78,7 +99,7 @@ h1{{font-size:24px;margin:8px 0 12px}}.unidade{{font-size:13px;color:#455468;mar
 .acoes{{display:flex;gap:10px;margin:0 0 24px}}button,.acoes a{{font:inherit;padding:9px 13px;border:1px solid #213c5b;
 border-radius:4px;background:white;color:#213c5b;text-decoration:none;cursor:pointer}}button{{background:#213c5b;color:white}}
 table{{width:100%;border-collapse:collapse;font-size:12px}}th,td{{text-align:left;padding:10px 8px;border-bottom:1px solid #d8dee5;vertical-align:top;overflow-wrap:anywhere}}
-th{{background:#f0f3f6;color:#213c5b}}td:nth-child(1),td:nth-child(2),td:nth-child(3){{white-space:nowrap}}
+th{{background:#f0f3f6;color:#213c5b}}td:nth-child(1),td:nth-child(2),td:nth-child(3),.cpf{{white-space:nowrap}}
 .nota,.aviso{{font-size:12px;line-height:1.5;color:#455468}}.nota{{margin-top:20px}}.aviso{{color:#783e00}}
 @page{{size:A4;margin:16mm}}@media print{{body{{background:white;padding:0}}main{{padding:0;border:0;max-width:none}}
 .acoes{{display:none}}h1{{font-size:20px}}table{{font-size:10px}}th,td{{padding:8px 5px}}thead{{display:table-header-group}}
@@ -103,6 +124,7 @@ def csv_relatorio(dados):
     w = csv.writer(saida, delimiter=";")
     w.writerow(["O.S.", "Data do relatório", "Data de cumprimento", "Natureza", "Policial responsável"])
     for r in dados["linhas"]:
-        valores = [r["os"], _br(r["data_relatorio"]), _br(r["cumprimento"]), r["natureza"], r["policial"]]
+        policial = f'{r["policial"]} — CPF {r["cpf"]}' if r["cpf"] else r["policial"]
+        valores = [r["os"], _br(r["data_relatorio"]), _br(r["cumprimento"]), r["natureza"], policial]
         w.writerow(["'" + v if v.lstrip().startswith(("=", "+", "-", "@")) else v for v in valores])
     return saida.getvalue()

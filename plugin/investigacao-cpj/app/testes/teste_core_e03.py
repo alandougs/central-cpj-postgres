@@ -231,6 +231,13 @@ class TesteCoreE03(unittest.TestCase):
         self.assertFalse(entidades_p.exists(), "Novo PDF não deve gerar entidades.csv.")
         self.assertEqual(tabelas_csvs, [], "Novo PDF não deve gerar tabelas CSV.")
 
+        # Regra 25 (FL01): caminho do dinheiro da vítima no fluxo-financeiro.csv (fluxograma obrigatório).
+        (pasta_caso / "02-analise").mkdir(parents=True, exist_ok=True)
+        (pasta_caso / "02-analise" / "fluxo-financeiro.csv").write_text(
+            "seq;data;valor;meio;origem_titular;destino_titular;camada;categoria_vinculo;fonte_pag;fls;observacoes\n"
+            "1;12/03/2026;5000.00;Pix;MARIA TESTE SANTOS;CARLOS TESTE SILVA;1;documentado;1-2;1-2;\n",
+            encoding="utf-8-sig")
+
         # ------------------------------------------------------------------
         # Etapa 3: Minuta fictícia via API
         # ------------------------------------------------------------------

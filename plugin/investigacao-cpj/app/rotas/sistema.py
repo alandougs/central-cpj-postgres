@@ -420,7 +420,7 @@ def relatorio_cumpridas():
         config = {}
     try:
         dados = preparar(comum.visiveis(request.usuario), inicio, fim,
-                         {u["login"]: u["nome"] for u in auth.listar()}, config)
+                         auth.nomes_e_cpfs(), config)
     except ValueError as erro:
         return jsonify({"erro": str(erro)}), 400
     auditar("relatorio_cumpridas", f"{inicio} a {fim}; {formato}; total={dados['total']}")

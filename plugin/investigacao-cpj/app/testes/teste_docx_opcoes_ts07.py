@@ -40,7 +40,7 @@ class TesteOpcoesDocx(unittest.TestCase):
         d.add_paragraph('SUBSCRITOR INTEIRAMENTE FICTÍCIO')
         d.save(self.modelo)
         self.minuta = self.rel / 'minuta-v01.md'
-        self.minuta.write_text('---\nordem_servico: FAKE/2026\nreferencia: IPe fictício / Processo fictício\ndelegado_genero: F\n---\n## RESUMO DOS FATOS\nRelato fictício.\n## DILIGÊNCIAS REALIZADAS\nDocumento fictício examinado.\n## CONCLUSÃO\nSomente dados fictícios.\n',encoding='utf-8')
+        self.minuta.write_text('---\nordem_servico: FAKE/2026\nreferencia: IPe fictício / Processo fictício\ndelegado_genero: F\nfluxograma_dispensa: cenário fictício que testa só imagens e assinatura do modelo\n---\n## RESUMO DOS FATOS\nRelato fictício.\n## DILIGÊNCIAS REALIZADAS\nDocumento fictício examinado.\n## CONCLUSÃO\nSomente dados fictícios.\n',encoding='utf-8')
 
     def gerar(self,*opcoes,conteudo=False):
         if conteudo:

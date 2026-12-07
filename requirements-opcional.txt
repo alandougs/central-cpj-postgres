@@ -8,3 +8,6 @@ fastembed>=0.4,<1
 # Motor alternativo de OCR local (extrair.py --ocr rapidocr; modelos PaddleOCR em ONNX,
 # reconhecimento latino). Baixa os modelos uma vez para a pasta do pacote; nenhum conteudo de caso sai.
 rapidocr>=3.10,<4
+
+# Ferramenta MCP local de geração de imagens para agentes do CPJ.
+mcp>=1.30,<2

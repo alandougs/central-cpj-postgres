@@ -50,7 +50,7 @@ function painelInvestigativo(id,j){
  const originais=arqs.filter(a=>a.caminho.startsWith("00-originais/"));
  const docs=Number.isInteger(r.documentos)?`${r.documentos} documento(s) cadastrado(s)/extraído(s)`:"Documentos extraídos não informados";
  const paginas=Number.isFinite(r.paginas)?`${r.paginas} páginas registradas`:"Páginas não informadas";
- const ativo=jobs.some(t=>["na_fila","processando"].includes(t.status)),erros=jobs.filter(t=>t.status==="erro"||t.erro);
+ const ativo=jobs.some(t=>["na_fila","processando"].includes(t.status)),erros=jobs.filter(t=>!jobDispensado(t)&&(t.status==="erro"||t.erro)),dispensadas=jobs.some(jobDispensado);
  const iaAtiva=(j.ia||[]).some(t=>["na_fila","executando"].includes(t.status));
  const transcricao=arqs.some(a=>/^01-extracao\/.+\/transcricao(?:-normalizada)?\.md$/.test(a.caminho));
  const pendentes=c.preenchimento_os?.pendentes;
@@ -94,7 +94,7 @@ function painelInvestigativo(id,j){
       <div>
         <div class="etapa-num"><span>Etapa 2</span><span>${transcricao ? 'Conferir' : (ativo ? 'Executando' : (erros.length ? 'Erro' : 'Pendente'))}</span></div>
         <div class="etapa-titulo">2. Extração & OCR</div>
-        <div class="etapa-info">${transcricao ? 'Transcrição disponível para conferência.' : (ativo ? 'Extração em andamento...' : (erros.length ? 'Erro na extração.' : 'Aguardando processamento.'))}</div>
+        <div class="etapa-info">${transcricao ? 'Transcrição disponível para conferência.' : (ativo ? 'Extração em andamento...' : (erros.length ? 'Erro na extração.' : (dispensadas ? 'Extração com falha dispensada; reprocesse para obter a transcrição.' : 'Aguardando processamento.')))}</div>
       </div>
       <div class="etapa-acao"${transcricao ? '' : ' hidden'}><button type="button" class="btn sm" onclick="abrirConferenciaDocumental('${esc(id)}')">Conferência Lado a Lado</button></div>
     </div>
@@ -189,6 +189,10 @@ $("#vis-fechar").onclick=fecharVisualizadorRelatorio;
 $("#visualizador-relatorio").onclick=e=>{if(e.target===$("#visualizador-relatorio"))fecharVisualizadorRelatorio()};
 document.addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("#visualizador-relatorio").hidden)fecharVisualizadorRelatorio()});
 
+// Mesmo critério do backend (rotas/comum.py: dispensado): `dispensa` é um objeto não vazio.
+function jobDispensado(t){const d=t&&t.dispensa;return !!d&&typeof d==="object"&&!Array.isArray(d)&&Object.keys(d).length>0}
+function notaDispensa(t){return `${t.status==="cancelado"?"Removido da fila":"Falha dispensada"}${t.dispensa.em?" em "+esc(String(t.dispensa.em).slice(0,10)):""}; registro e log preservados.`}
+
 let pendenciasItens = [];
 async function carregarPendencias(){
   if(!pode("trabalho"))return;
@@ -226,7 +230,7 @@ function renderPendencias(){
       <td><input type="checkbox" class="pend-chk" data-idx="${idx}" checked></td>
       <td><b>${esc(i.os)}</b></td>
       <td>${esc(i.arquivo)}</td>
-      <td>${i.status?badge(i.status):(i.erro?badge("erro"):esc("-"))}${i.erro?` <span style="color:var(--crit)">${esc(i.erro)}</span>`:""}${i.motivo?` <span style="color:var(--crit)">${esc(i.motivo)}</span>`:""}</td>
+      <td>${i.dispensado?badge("dispensado")+' <span class="muted">falha dispensada; reprocesse para obter a transcrição</span>':(i.status?badge(i.status):(i.erro?badge("erro"):esc("-")))+(i.erro?` <span style="color:var(--crit)">${esc(i.erro)}</span>`:"")}${i.motivo?` <span style="color:var(--crit)">${esc(i.motivo)}</span>`:""}</td>
     </tr>
   `).join("");
   
@@ -292,7 +296,7 @@ async function abrirCaso(id,rolar){const novoCaso=casoAberto!==id;if(edCaso&&edC
 
  const docs=(c.documentos||[]).map(d=>`<tr><td>${esc(d.arquivo)}</td><td class="n">${esc(d.paginas??"—")}</td><td>${esc(Object.entries(d.metodos||{}).map(([k,v])=>k+": "+v).join(", ")||d.tipo||"—")}</td></tr>`).join("");
 
- const proc=(j.processamento.trabalhos||[]).map(t=>`<div class="job"><div class="l1"><span>${esc(t.arquivo)} · <span class="muted">${esc(t.etapa||"")}</span></span><span>${badge(t.status)} ${T?`<button class="btn sm" data-rep="${esc(t.doc)}">reprocessar</button>`:""}</span></div>${["processando","na_fila"].includes(t.status)?barraHTML(t.progresso):""}${t.erro?`<div class="muted" style="color:var(--crit)">${esc(t.erro)}</div>`:""}</div>`).join("");
+ const proc=(j.processamento.trabalhos||[]).map(t=>`<div class="job"><div class="l1"><span>${esc(t.arquivo)} · <span class="muted">${esc(t.etapa||"")}</span></span><span>${jobDispensado(t)?badge("dispensado"):badge(t.status)} ${T?`<button class="btn sm" data-rep="${esc(t.doc)}">reprocessar</button>`:""}</span></div>${["processando","na_fila"].includes(t.status)?barraHTML(t.progresso):""}${jobDispensado(t)?`<div class="muted">${notaDispensa(t)}</div>`:t.erro?`<div class="muted" style="color:var(--crit)">${esc(t.erro)}</div>`:""}</div>`).join("");
 
  const link=a=>`/arquivo/${enc(id)}/${a.split("/").map(enc).join("/")}`;
  const pastaArquivo=a=>T&&j.local===true?`<button class="btn sm" data-pasta-arquivo="${esc(a)}" title="Mostrar ${esc(a)} no Explorador de Arquivos">Abrir na pasta</button>`:"";

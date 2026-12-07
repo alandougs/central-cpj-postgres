@@ -53,7 +53,7 @@ Permissões codificadas em `plugin/investigacao-cpj/app/auth.py` (`PERMISSOES`):
 | RF07 | **Casos**: lista ordenada por urgência de prazo; busca por O.S./BO/IP/processo/partes/modalidade; ficha com edição, documentos, processamento, arquivos, conexões | implementado |
 | RF08 | **Botões de IA** na ficha: Analisar, Gerar relatório, Análise+relatório, Revisar — fila persistente com agente selecionável, CLI ou API configurada, progresso e cancelamento | implementado e testado com executores simulados; Claude continua executor padrão e requer login; piloto CLI real P01 concluído, com correção e complementação Codex medidas |
 | RF09 | **Editor leve da minuta** (campos do cabeçalho + 3 seções) → nova versão + DOCX no modelo; PDF (LibreOffice, se instalado); Abrir no Word (só no PC da Central); **Definir FINAL** (gera FINAL.md e dá baixa) | implementado (backend) |
-| RF10 | **Baixa na produção** por 3 vias com origem registrada: arquivo `*FINAL*` na pasta (automática), botão, agente | implementado |
+| RF10 | **Baixa na produção** por 3 vias com origem registrada: arquivo `*FINAL*` na pasta (automática), botão, agente. Com a baixa, a pasta vira `casos\<ID>-entregue`; a reabertura retira o sufixo (PE01) | implementado |
 | RF11 | **Pesquisa relacional** de pessoas: nome, mãe, pai, CPF, RG, telefone, CNPJ/empresa, endereço (combináveis, sem acento, por palavras) em qualificações extraídas dos autos (`02-analise\pessoas.csv`) e bases de consulta; + ocorrências nos autos | implementado (backend) |
 | RF12 | **Pesquisa textual (RAG)** em transcrições, análises, relatórios, referências, acervo; cruzamento de CPF/Pix/conta/telefone entre casos | implementado |
 | RF13 | **Bases de consulta** (Muralha Paulista e similares): importar .xlsx/.xls/.csv/.docx com mapeamento automático de colunas; listar/remover | implementado (backend) |
@@ -130,6 +130,16 @@ Pacote de exportação: `.cpjenc` autenticado (Scrypt + AES-256-GCM por blocos),
 
 ## 9. Estado atual e próximos passos (atualizar sempre)
 
+**24/11/2026 (PE01).** A pasta da O.S. com baixa passa a se chamar `casos\<ID>-entregue`, e a reabertura retira o sufixo; o ID em `caso.json` não muda. `caso.caminho` resolve as duas formas e o comando `caso.py pasta <ID>` mostra a pasta real. A renomeação ocorre ao liberar a trava mais externa do caso; se falhar por arquivo aberto, a baixa vale e a pasta é alinhada depois por `caso.py sincronizar-pastas`, pelo `indexar.py` ou na partida da Central. Com as duas pastas presentes, nada é renomeado e o conflito é informado. Pendente, por reserva de outras tarefas: `app/tarefas.py` e os `SKILL.md` de relatorio-ip-fraude e pdf-autos-policiais (MQ14), `app/executores_llm.py` (IC91) e `static/js/inteligencia-mapa.js` (MP92). Até lá, gerar DOCX/PDF ou rodar IA pela Central em O.S. já baixada exige reabri-la.
+
+**23/11/2026 (IMG04).** No CPJ, agentes do Codex, Claude Code e Antigravity podem delegar ilustrações ao subagente `gerador-imagens`. A ferramenta `gerar_imagem` do MCP `cpj-imagens` também pode ser chamada diretamente por esses clientes e pelo Gemini CLI. A ferramenta recebe uma descrição genérica ou fictícia e devolve o caminho do PNG verificado. O cliente inicia o MCP local quando conecta. A geração usa a autenticação do Codex em pasta temporária fora do CPJ. No Claude Code, o MCP do projeto requer aprovação inicial. O comando `ferramentas/gerar-imagem.py` continua disponível.
+
+**19/11/2026 (PZ03).** Com o Início visível, o ciclo de atualização consulta novamente as pendências, as O.S. a entregar e os indicadores de entrega. As listas refletem a baixa e a reabertura registradas no caso.
+
+**19/11/2026 (PZ02).** O Início exibe a coluna **O.S. a entregar**, com todas as O.S. em aberto e sem baixa em ordem crescente de número, ao lado da coluna **Prazos críticos**.
+
+**19/11/2026 (FL03).** O Claude Code tem um subagente local do workspace para gerar o PNG do caminho do dinheiro a partir do CSV conferido. O redator integra o PNG ao DOCX pelo gerador existente.
+
 **16/11/2026 — meta de entrega (MQ01–MQ04).** A confiabilidade passa a ser medida: percentual da primeira e da última minuta mantido no relatório entregue (PDF do relatório = versão entregue), por `skills/relatorio-ip-fraude/scripts/medir_entrega.py`. Linha de base manual: 10 relatórios completos, primeira minuta mantida em 80 % ou mais em 5 e a última em 9. Enquanto esse número não estabilizar, não se acrescenta funcionalidade fora do core (mapa, grafo, perfis delegado/escrivão, rede, novos provedores de IA, operação 24/7); o código existente permanece. Plano e andamento: `revisoes/confiabilidade-mq-2026-11-16.md`.
 
 **Histórico movido em 16/11/2026 (MQ04):** as entradas datadas da seção 9 de 27/09 a 28/10/2026 (rodadas E/V/RV, ASTRA/AST, unificação UN, AS01–AS04, SY, SEC21–SEC25, RG26–RG29, RP30–RP35, AP36–AP40, VU01, MD02 e demais), a subseção "Registros históricos" e o "Registro de mudanças" completo estão em [docs/historico/PRD-historico-2026.md](docs/historico/PRD-historico-2026.md). Esse arquivo é registro histórico, não autoritativo; o estado vigente é o desta seção.
@@ -181,7 +191,22 @@ Registros históricos movidos literalmente para [docs/historico/PRD-historico-20
 
 ## Registro de mudanças
 
+- **23/11/2026 (IMG04):** subagente `gerador-imagens` configurado para delegação nominal no Codex e no Antigravity. Teste de delegação no Codex gerou e devolveu um PNG conferido. O registro MCP do Antigravity foi validado via stdio.
+- **23/11/2026 (IMG03):** MCP `cpj-imagens` registrado nas configurações do Codex, Claude Code e Gemini CLI. Teste de integração por stdio descobriu a ferramenta com as três configurações, recusou descrição vazia e gerou um PNG conferido.
+- **23/11/2026 (IMG02):** comando comum de geração de imagens disponibilizado aos agentes do CPJ e adotado pelo subagente do Claude Code. Teste com descrição fictícia gerou um PNG e confirmou a exportação para o destino informado.
+- **23/11/2026 (IMG01):** o agente local `gerador-imagens` passou a enviar o prompt como argumento posicional ao Codex. Teste em sessão isolada do Claude Code gerou um PNG e confirmou o conteúdo.
+- **20/11/2026 (IMG01):** adicionado `.claude/agents/gerador-imagens.md` para geração de imagens ilustrativas sob demanda pelo Claude Code.
+
+- 19/11/2026 — PZ03. Atualização automática das O.S. a entregar e dos indicadores do Início.
+
+- 19/11/2026 — PZ02. Coluna de O.S. a entregar por número na tela inicial, ao lado de Prazos críticos.
+
+- 19/11/2026 — PZ01. Lista de O.S. sem baixa por prazo na tela inicial.
+
+- 19/11/2026 — FL03. Subagente `gerador-fluxograma` e instrução de acionamento no adaptador do Claude Code.
+
 Registro de mudanças até 16/11/2026 movido literalmente para [docs/historico/PRD-historico-2026.md](docs/historico/PRD-historico-2026.md) (seção "Registro de mudanças"). Novas entregas continuam sendo registradas aqui, uma linha por entrega, com a mais recente no topo.
 
+- 2026-11-17 — MQ08: o conferidor (`conferir_minuta.py`) reconhece na página o valor em notação de planilha (`299.8` = R$ 299,80, sem confundir com milhar) e confirma, com o código `CALCULO_CONFERIDO`, a soma ou subtração escrita por extenso na frase cujas parcelas estão na folha citada e cuja conta confere em `Decimal`; teste `teste_conferir_planilha_calculo_mq08.py`. Evidência em `revisoes/confiabilidade-mq-2026-11-16.md`.
 - 2026-11-17 — MQ06: `ferramentas/fila-os.py` deixa de contar pedido de dilação de prazo como autos ou relatório da O.S.; teste `teste_fila_os_pedido_mq06.py`. Evidência em `revisoes/confiabilidade-mq-2026-11-16.md`.
 - 2026-11-17 — MQ05: pasta única por O.S.; a fila de O.S. enxerga o PDF e o relatório do próprio caso; teste `teste_fila_os_caso_mq05.py`. Evidência no mesmo arquivo.

@@ -75,25 +75,34 @@ async function atualizarFila(){
  if($("#ocr-lang").textContent!==idioma)$("#ocr-lang").textContent=idioma;
 
  filaAtual=j.trabalhos;
- htmlAtualizado($("#fila"),CPJFilaProgresso.html(CPJFilaProgresso.calcular(j.trabalhos),{esc,badge,barraHTML,podeAgir:pode("trabalho"),ocrEscolhido:t=>ocrEscolhido.get(chaveFila(t))}));aviso.textContent="";return j}
+ htmlAtualizado($("#fila"),CPJFilaProgresso.html(CPJFilaProgresso.calcular(j.trabalhos),{esc,badge,barraHTML,podeAgir:pode("trabalho"),podeAbrir:pode("casos"),ocrEscolhido:t=>ocrEscolhido.get(chaveFila(t)),ocupado:t=>filaAcoesPendentes.has(chaveFila(t))}));aviso.textContent="";return j}
 
 // Ações da fila: cancelar, reprocessar (com o método de OCR escolhido) e remover da fila.
-let filaAtual=[];const ocrEscolhido=new Map(),chaveFila=t=>`${t.caso}/${t.doc}`;
+let filaAtual=[];const ocrEscolhido=new Map(),filaAcoesPendentes=new Set(),chaveFila=t=>`${t.caso}/${t.doc}`;
 $("#fila").addEventListener("change",e=>{const s=e.target.closest("[data-fila-ocr]"),t=s&&filaAtual[+s.dataset.filaOcr];if(t)ocrEscolhido.set(chaveFila(t),s.value)});
 $("#fila").addEventListener("click",async e=>{
- const b=e.target.closest("[data-fila-acao]"),t=b&&filaAtual[+b.dataset.filaIndice];if(!t)return;
+ const b=e.target.closest("[data-fila-acao]");if(!b)return;
+ if(b.dataset.filaAcao==="atualizar"){b.disabled=true;try{await atualizarFila()}catch(x){toast(x.message)}finally{b.disabled=false}return}
+ const t=filaAtual[+b.dataset.filaIndice];if(!t)return;
  const acao=b.dataset.filaAcao,base=`/api/casos/${enc(t.caso)}`,nome=t.arquivo||t.doc;
+ if(acao==="abrir"){if(pode("casos")){await abrirCaso(t.caso,true);if(casoAberto===t.caso)abrirAba("casos")}return}
+ if(!pode("trabalho")||!["cancelar","dispensar","reprocessar"].includes(acao))return;
+ const chave=chaveFila(t);if(filaAcoesPendentes.has(chave))return;
  if(acao==="cancelar"&&!confirm(`Cancelar o processamento de ${nome}? As páginas já extraídas ficam salvas.`))return;
  if(acao==="dispensar"&&!confirm(`Remover ${nome} da fila? O registro e os arquivos do caso são preservados.`))return;
- b.disabled=true;
+ if(acao==="reprocessar"&&t.status==="concluido"&&!confirm(`Reprocessar ${nome}? A extração poderá ser atualizada; o documento original será preservado.`))return;
+ filaAcoesPendentes.add(chave);
+ b.closest("[data-fila-item]").querySelectorAll('[data-fila-ocr], [data-fila-acao]:not([data-fila-acao="abrir"])').forEach(el=>el.disabled=true);
  try{
   if(acao==="cancelar"){await api(`${base}/processamento/cancelar`,{json:{doc:t.doc,enfileirado:t.enfileirado}});toast(`Processamento de ${nome} cancelado.`)}
   else if(acao==="dispensar"){await api(`${base}/processamento/dispensar`,{json:{doc:t.doc,enfileirado:t.enfileirado,fim:t.fim}});toast(`${nome} removido da fila.`)}
   else{const ocr=ocrEscolhido.get(chaveFila(t))||"";
    const r=await processarPDFComAviso(cons=>api(`${base}/reprocessar/${enc(t.doc)}`,{json:{modo:t.modo||"inteligente",...(ocr?{ocr}:{}),...(cons?{consentimento_externo:cons}:{})}}));
    toast(r.recusado?r.mensagem:`${nome} voltou para a fila${ocr?" com OCR alternativo (RapidOCR)":""}.`);ocrEscolhido.delete(chaveFila(t))}
-  await atualizarFila();
- }catch(x){toast(x.message);b.disabled=false}
+ }catch(x){toast(x.message)}finally{
+  filaAcoesPendentes.delete(chave);
+  try{await atualizarFila()}catch(x){toast(x.message);b.closest("[data-fila-item]").querySelectorAll('[data-fila-ocr], [data-fila-acao]').forEach(el=>el.disabled=false)}
+ }
 });
 
 

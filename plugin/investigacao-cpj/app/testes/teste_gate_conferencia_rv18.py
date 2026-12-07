@@ -20,6 +20,16 @@ from teste_gate_v04 import LIMPA, RELATORIO_EXTRACAO, TRANSCRICAO  # noqa: E402
 RUIM = LIMPA.replace("R$ 1.500,00 para a chave", "R$ 7.777,77 para a chave")
 
 
+# FL01 (regra 25): o caso fictício não tem fluxo-financeiro.csv; o cabeçalho justifica a dispensa do fluxograma.
+DISPENSA_FLUXO = "fluxograma_dispensa: caso fictício de teste sem dado de movimentação financeira\n"
+
+
+def com_dispensa_de_fluxo(minuta):
+    """Acrescenta a dispensa ao fim do cabeçalho YAML (antes do 2º `---`); o hash dos testes vem do arquivo gravado."""
+    cab, sep, resto = minuta.partition("\n---\n")  # cab = "---\n...última linha do cabeçalho"
+    return cab + "\n" + DISPENSA_FLUXO + "---\n" + resto if sep else minuta
+
+
 def sha(caminho):
     return hashlib.sha256(Path(caminho).read_bytes()).hexdigest()
 
@@ -62,7 +72,7 @@ class GateConferenciaRV18(unittest.TestCase):
         ext.mkdir(parents=True)
         (ext / "transcricao.md").write_text(TRANSCRICAO, encoding="utf-8")
         (ext / "relatorio_extracao.json").write_text(json.dumps(RELATORIO_EXTRACAO), encoding="utf-8")
-        (p / "03-relatorios" / "minuta-v01.md").write_text(minuta, encoding="utf-8")
+        (p / "03-relatorios" / "minuta-v01.md").write_text(com_dispensa_de_fluxo(minuta), encoding="utf-8")
         return id_, p
 
     def gate(self, id_):

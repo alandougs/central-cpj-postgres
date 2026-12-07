@@ -55,6 +55,7 @@ local_data: Cidade fictícia, 02/01/2099
 data_rodape: 02/01/2099
 delegado: Autoridade fictícia
 delegado_genero: F
+fluxograma_dispensa: caso fictício de teste sem dado de movimentação financeira
 ---
 ## RESUMO DOS FATOS
 ''' + resumo + '''

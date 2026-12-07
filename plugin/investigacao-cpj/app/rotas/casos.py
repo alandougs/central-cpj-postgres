@@ -29,6 +29,7 @@ from rotas.comum import (
     arvore,
     auditar,
     auth,
+    dispensado,
     eh_local,
     enfileirar,
     idioma_ocr,
@@ -54,6 +55,10 @@ def api_pendencias():
     u = request.usuario
     cs = [resumo(c) for c in visiveis(u)]
     abertos = [c for c in cs if c["status"] not in ("entregue", "arquivado")]
+    sem_baixa = sorted(
+        (c for c in abertos if not c["entregue"]),
+        key=lambda c: (c["situacao_prazo"] is None, c["prazo"] or "", c["id"]),
+    )
     grupo = lambda s: sorted([c for c in abertos if c["situacao_prazo"] == s], key=lambda c: c["prazo"] or "")
     hoje = C.hoje()
     mes = hoje[:7]
@@ -64,6 +69,7 @@ def api_pendencias():
             else []
         ),
         "meus": [c for c in abertos if c.get("responsavel") == u["login"]],
+        "sem_baixa": sem_baixa,
         "vencidos": grupo("vencido"),
         "hoje": grupo("hoje"),
         "proximos": grupo("proximo"),
@@ -494,7 +500,7 @@ def api_processamento_dispensar(id_):
         abort(404)
     if (atual.get("enfileirado"), atual.get("fim")) != (d["enfileirado"], d["fim"]) or atual.get("status") not in ("erro", "cancelado"):
         return jsonify({"erro": "Só falhas ou cancelamentos encerrados podem sair da fila; atualize a lista."}), 409
-    if atual.get("dispensa"):
+    if dispensado(atual):
         return jsonify({"ok": True, "ja_dispensado": True})
     auditar("dispensar_processamento", f"{id_}/{d['doc']}")  # auditoria antes da gravação: sem registro, nada muda
     resultado = {}
@@ -503,8 +509,9 @@ def api_processamento_dispensar(id_):
         t = next((t for t in proc.get("trabalhos", []) if t.get("doc") == d["doc"]), None)
         if not t or (t.get("enfileirado"), t.get("fim")) != (d["enfileirado"], d["fim"]) or t.get("status") not in ("erro", "cancelado"):
             raise LookupError("Processamento alterado durante a dispensa.")
-        resultado["ja"] = bool(t.get("dispensa"))
-        t.setdefault("dispensa", {"usuario": request.usuario["login"], "em": datetime.datetime.now().isoformat(timespec="seconds")})
+        resultado["ja"] = dispensado(t)
+        if not resultado["ja"]:
+            t["dispensa"] = {"usuario": request.usuario["login"], "em": datetime.datetime.now().isoformat(timespec="seconds")}
         return proc
     try:
         alterar_proc(id_, _mutar)
@@ -703,7 +710,7 @@ def api_fila():
     limite = (datetime.datetime.now() - datetime.timedelta(hours=12)).isoformat()
     for c in C.listar():
         for t in ler_proc(c["id"]).get("trabalhos", []):
-            if t.get("dispensa"):
+            if dispensado(t):
                 continue
             if t.get("status") in ("na_fila", "processando", "erro") or (t.get("fim") or "") >= limite:
                 ts.append(t | {"caso": c["id"]})
@@ -1009,6 +1016,7 @@ def api_pendencias_ocr():
             if trab_atual and trab_atual.get("status") in ("na_fila", "processando"):
                 continue
                 
+            falha_dispensada = bool(trab_atual) and dispensado(trab_atual)
             pendentes.append({
                 "caso": c["id"],
                 "os": c.get("ordem_servico") or c["id"],
@@ -1016,7 +1024,8 @@ def api_pendencias_ocr():
                 "doc": doc_nome,
                 "caminho_relativo": f"00-originais/{arq}",
                 "status": trab_atual.get("status") if trab_atual else None,
-                "erro": trab_atual.get("erro") if trab_atual else None,
+                "erro": None if falha_dispensada else (trab_atual.get("erro") if trab_atual else None),
+                "dispensado": falha_dispensada,
                 "motivo": motivo
             })
             

@@ -160,11 +160,170 @@ def _gravar(caminho, texto):
     os.replace(tmp, caminho)
 
 
+NAO_RELATORIO_PDF = re.compile(r"pedido|dila[cç][aã]o", re.I)
+
+
+def _ultima_minuta(pasta_rel):
+    candidatos = [
+        os.path.join(pasta_rel, f)
+        for f in (os.listdir(pasta_rel) if os.path.isdir(pasta_rel) else [])
+        if re.fullmatch(r"minuta-v\d+\.md", f, re.I)
+    ]
+    if not candidatos:
+        return None
+    return max(candidatos, key=lambda p: int(re.search(r"minuta-v(\d+)\.md$", p, re.I).group(1)))
+
+
+def detectar_pdf_entregue(ws, caso_id, pdf_path=None):
+    """Detecta o PDF de relatório entregue (RELATORIO-*.pdf / pasta da O.S.), retornando (caminho, texto) ou None."""
+    if pdf_path:
+        p = os.path.abspath(os.fspath(pdf_path))
+        if os.path.islink(p) or os.path.isjunction(p) or not os.path.isfile(p):
+            return None
+        with open(p, "rb") as f:
+            return p, ler_texto(p, f.read())
+
+    ws_str = os.fspath(ws)
+    from conferir_minuta import pasta_caso  # PE01
+    rel = os.path.join(pasta_caso(ws_str, caso_id), "03-relatorios")
+    try:
+        import medir_entrega as ME  # lazy import: medir_entrega importa _corpo deste módulo
+
+        achado = ME.achar_pdf(ws_str, caso_id, rel)
+        if achado:
+            return achado[0], achado[1]
+        pastas_os = ME.pastas_da_os(ws_str, caso_id)
+    except Exception:
+        pastas_os = []
+
+    candidatos = []
+    for pasta in [rel, *pastas_os]:
+        if not os.path.isdir(pasta):
+            continue
+        for nome in os.listdir(pasta):
+            if not nome.lower().endswith(".pdf"):
+                continue
+            if NAO_RELATORIO_PDF.search(nome):
+                continue
+            if nome.upper().startswith("RELATORIO-"):
+                p = os.path.join(pasta, nome)
+                if os.path.isfile(p) and not (os.path.islink(p) or os.path.isjunction(p)):
+                    candidatos.append(p)
+    if not candidatos:
+        return None
+    escolhido = max(candidatos, key=lambda p: os.stat(p).st_mtime)
+    with open(escolhido, "rb") as f:
+        texto = ler_texto(escolhido, f.read())
+    return (escolhido, texto) if texto.strip() else None
+
+
+def _formatar_proposta_md(prop):
+    linhas = [
+        "# Proposta de Calibração (aguardando aprovação do investigador)",
+        "",
+        f"- Minuta comparada: `{prop['minuta']}`",
+        f"- PDF entregue: `{prop['pdf_entregue']}`",
+        f"- Gravado em `calibracao/licoes-aprendidas.md`: `não` (requer aceite explícito)",
+        "",
+        "## Lições genéricas propostas",
+        "",
+    ]
+    if not prop["licoes_propostas"]:
+        linhas.append("Nenhuma diferença estrutural relevante identificada para novas lições.")
+    else:
+        for lic in prop["licoes_propostas"]:
+            linhas.append(f"- `{lic['id']}`: {lic['texto']}")
+    linhas.append("")
+    return "\n".join(linhas)
+
+
+def propor_caso(ws, caso_id, pdf_path=None, gravar_proposta=False):
+    """MQ15 — compara última minuta × PDF entregue e retorna PROPOSTA genérica sem alterar calibracao/."""
+    ws_str = os.path.abspath(os.fspath(ws))
+    from conferir_minuta import pasta_caso  # PE01
+    pasta_rel = os.path.join(pasta_caso(ws_str, caso_id), "03-relatorios")
+    minuta_p = _ultima_minuta(pasta_rel)
+    if not minuta_p:
+        raise FileNotFoundError(f"Nenhuma minuta-vNN.md encontrada em {pasta_rel}")
+    entregue = detectar_pdf_entregue(ws_str, caso_id, pdf_path=pdf_path)
+    if not entregue:
+        raise FileNotFoundError(f"Nenhum PDF entregue detectado para {caso_id}")
+
+    pdf_p, pdf_txt = entregue
+    with open(minuta_p, encoding="utf-8", errors="replace") as f:
+        minuta_txt = f.read()
+
+    comp = comparar(minuta_txt, pdf_txt)
+    prop = {
+        "schema": "cpj-proposta-calibracao/1",
+        "caso": caso_id,
+        "minuta": os.path.basename(minuta_p),
+        "pdf_entregue": os.path.basename(pdf_p),
+        "aguardando_aprovacao": True,
+        "gravado_em_licoes": False,
+        "metricas": comp["metricas"],
+        "licoes_propostas": comp["licoes"],
+    }
+
+    if gravar_proposta:
+        os.makedirs(pasta_rel, exist_ok=True)
+        _gravar(os.path.join(pasta_rel, "proposta-calibracao.json"), json.dumps(prop, ensure_ascii=False, indent=2))
+        _gravar(os.path.join(pasta_rel, "proposta-calibracao.md"), _formatar_proposta_md(prop))
+
+    return prop
+
+
+def _ws_padrao():
+    if os.environ.get("CPJ_WORKSPACE"):
+        return os.environ["CPJ_WORKSPACE"]
+    d = os.path.dirname(os.path.abspath(__file__))
+    while True:
+        if os.path.isdir(os.path.join(d, "casos")) and os.path.isdir(os.path.join(d, "calibracao")):
+            return d
+        pai = os.path.dirname(d)
+        if pai == d:
+            break
+        d = pai
+    return os.getcwd()
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) == 2 and not args[0].startswith("--"):
+        with open(args[0], encoding="utf-8") as f:
+            mi = f.read()
+        with open(args[1], "rb") as f:
+            fi = ler_texto(args[1], f.read())
+        print(json.dumps(comparar(mi, fi), ensure_ascii=False, indent=2))
+        return 0
+
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Calibração minuta × FINAL e proposta automática a partir do PDF entregue.")
+    ap.add_argument("--propor", metavar="ID", help="Gera proposta de lições para o caso (não grava em calibracao/).")
+    ap.add_argument("--ws", help="Caminho do workspace CPJ.")
+    ap.add_argument("--pdf", help="Caminho explícito do PDF entregue.")
+    ap.add_argument("--gravar-proposta", action="store_true", help="Salva proposta-calibracao.json/.md dentro do caso.")
+    ap.add_argument("--aprovar", nargs="+", metavar="ID_LICAO", help="Registra em calibracao/ lições aprovadas pelo investigador.")
+    ap.add_argument("--data", help="Data ISO para registro aprovado.")
+    ns = ap.parse_args(args)
+
+    ws = os.path.abspath(ns.ws) if ns.ws else _ws_padrao()
+    if ns.propor:
+        try:
+            prop = propor_caso(ws, ns.propor, pdf_path=ns.pdf, gravar_proposta=ns.gravar_proposta)
+        except FileNotFoundError as exc:
+            print(f"ERRO: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(prop, ensure_ascii=False, indent=2))
+        return 0
+    if ns.aprovar:
+        novas, existentes = registrar(ws, ns.aprovar, data=ns.data)
+        print(json.dumps({"gravadas": novas, "ja_existentes": existentes}, ensure_ascii=False, indent=2))
+        return 0
+
+    raise SystemExit(__doc__)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit(__doc__)
-    with open(sys.argv[1], encoding="utf-8") as f:
-        mi = f.read()
-    with open(sys.argv[2], "rb") as f:
-        fi = ler_texto(sys.argv[2], f.read())
-    print(json.dumps(comparar(mi, fi), ensure_ascii=False, indent=2))
+    raise SystemExit(main())

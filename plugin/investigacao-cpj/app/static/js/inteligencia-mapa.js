@@ -939,24 +939,42 @@
   }
 
   // Textos de tooltip compartilhados pelos dois modos; todo dado dos autos passa por escHtml.
+  // Precisão da posição: só "coordenada documentada" é exata; o resto é o centro do município (IBGE).
+  const ROTULO_COORD_DOC = "coord. documentada";
+  const ROTULO_APROX = "aprox. (centro do município)";
+
+  function soCoordDocumentada(g) {
+    const prec = g.precisoes || [];
+    return prec.includes("coordenada_documentada") && !prec.includes("municipio_aproximado");
+  }
+
+  function htmlPrecisao(rotulo) {
+    return `<div class="muted" style="margin-top:2px">Posição: ${rotulo}</div>`;
+  }
+
   function htmlTooltipPonto(p) {
+    const prec = p.precisao === "coordenada_documentada" ? ROTULO_COORD_DOC
+      : (p.precisao === "municipio_aproximado" || p.precisao === "municipio" || p.is_aproximado) ? ROTULO_APROX : "";
     return `<div><span class="badge">${escHtml(p.tipo_pessoa)}</span> <b>${escHtml(p.nome)}</b></div>
            <div style="color:#93c5fd;margin-top:2px">${escHtml(p.municipio || "")}/${escHtml(p.uf || "")} · <b>${escHtml(p.caso)}</b></div>
+           ${prec ? htmlPrecisao(prec) : ""}
            <div class="muted" style="margin-top:2px">Condição: ${escHtml(p.papel || "—")} · Clique para inspecionar</div>`;
   }
 
   function htmlTooltipGrupo(grp) {
     return `<div><b>${escHtml(grp.municipio || "Agrupamento")}/${escHtml(grp.uf || "")}</b></div>
-           <div style="color:#38bdf8;margin-top:2px"><b>${grp.total} registros</b> (${grp.pf} PF · ${grp.pj} PJ)</div>
+           <div style="color:#38bdf8;margin-top:2px"><b>${escHtml(grp.total)} registros</b> (${escHtml(grp.pf)} PF · ${escHtml(grp.pj)} PJ)</div>
+           ${htmlPrecisao(soCoordDocumentada(grp) ? ROTULO_COORD_DOC : ROTULO_APROX)}
            <div class="muted" style="margin-top:2px">O.S.: ${escHtml((grp.casos || []).slice(0, 5).join(", "))}${(grp.casos || []).length > 5 ? "…" : ""}</div>
            <div style="color:#fbbf24;font-size:10.5px;margin-top:3px">Clique para abrir o leque de envolvidos</div>`;
   }
 
   function htmlTooltipSuper(membros) {
-    const total = membros.reduce((n, g) => n + (g.total || 0), 0);
+    const total = membros.reduce((n, g) => n + (Number(g.total) || 0), 0);
     const cidades = membros.slice(0, 5).map((g) => g.municipio || "—").join(", ");
-    return `<div><b>${total} registros</b> em ${membros.length} localidades</div>
+    return `<div><b>${escHtml(total)} registros</b> em ${escHtml(membros.length)} localidades</div>
            <div class="muted" style="margin-top:2px">${escHtml(cidades)}${membros.length > 5 ? "…" : ""}</div>
+           ${htmlPrecisao("posição média do conjunto; abra o agrupamento para ver a precisão de cada localidade")}
            <div style="color:#fbbf24;font-size:10.5px;margin-top:3px">Clique para aproximar</div>`;
   }
 
@@ -1085,7 +1103,7 @@
             <circle class="mapa-alvo" r="${Math.max(22, raio + 5)}" fill="transparent" />
             <circle r="${raio + 5}" fill="${corAnel}" fill-opacity="0.18" stroke="${corBorda}" stroke-width="1.3" ${dash} />
             <circle r="${raio}" fill="${corCluster}" stroke="#e0f2fe" stroke-width="1.8" />
-            <text y="0.5" fill="#FFFFFF" font-size="12.5" font-weight="700" text-anchor="middle" dominant-baseline="middle">${g.total}</text>
+            <text y="0.5" fill="#FFFFFF" font-size="12.5" font-weight="700" text-anchor="middle" dominant-baseline="middle">${escHtml(g.total)}</text>
             ${
               mostrarCidade
                 ? `<g transform="translate(0, ${-(raio + 11)})" pointer-events="none">
@@ -1285,6 +1303,7 @@
   // ---------------------------------------------------------------- Mapa real (MP91): Leaflet local + tiles OpenStreetMap
 
   const OPCOES_ENQUADRE = { padding: [36, 36], maxZoom: 14, animate: false };
+  const ZOOM_MAX_APROXIMADO = 11;
   let mapaReal = null;
   let camadaMarcadores = null;
   let promessaLeaflet = null;
@@ -1409,7 +1428,13 @@
     mapaReal.invalidateSize({ animate: false });
     const limites = enquadrePendente;
     enquadrePendente = null;
-    mapaReal.fitBounds(limites, OPCOES_ENQUADRE);
+    mapaReal.fitBounds(limites, { ...OPCOES_ENQUADRE, maxZoom: zoomMaxEnquadre(14) });
+  }
+
+  // Só centroides de município (IBGE): não aproximar até nível de rua, que sugeriria precisão de endereço.
+  function zoomMaxEnquadre(padrao, grupos) {
+    const gs = grupos || (estadoMapa.grupos || []).filter(gruposComCoordenada);
+    return gs.length && gs.every((g) => !soCoordDocumentada(g)) ? Math.min(padrao, ZOOM_MAX_APROXIMADO) : padrao;
   }
 
   // Todo texto vindo dos dados passa por escHtml; os atributos data-* só recebem identificadores do servidor.
@@ -1488,14 +1513,13 @@
             abrirFanoutGrupo({ id: "mesma-coordenada", municipio: "Mesma coordenada", uf: "", lat: pts[0][0], lon: pts[0][1],
               registros_ids: membros.flatMap((g) => g.registros_ids || []) }, pontosPorId);
           } else {
-            mapaReal.fitBounds(pts, { padding: [60, 60], maxZoom: 15 });
+            mapaReal.fitBounds(pts, { padding: [60, 60], maxZoom: zoomMaxEnquadre(15, membros) });
           }
         }, destaque).addTo(camadaMarcadores);
         return;
       }
       const g = membros[0];
-      const soCoordDoc = (g.precisoes || []).includes("coordenada_documentada") && !(g.precisoes || []).includes("municipio_aproximado");
-      const classeBase = `${soCoordDoc ? " mrk-doc" : ""}${g.destacado_correlacao ? " mrk-destaque" : ""}`;
+      const classeBase = `${soCoordDocumentada(g) ? " mrk-doc" : " mrk-aprox"}${g.destacado_correlacao ? " mrk-destaque" : ""}`;
       if (g.total > 1) {
         const diametro = Math.min(44, 26 + Math.ceil(Math.log2(g.total + 1) * 4));
         const mostrarCidade = zoom >= 9 || g.total >= 4 || g.destacado_correlacao;
@@ -1651,7 +1675,7 @@
         </div>
         <h4 style="margin:4px 0">${escHtml(item.nome)}</h4>
         <div class="muted" style="font-size:12.5px"><b>${escHtml(docPrincipal)}</b> · Condição no caso: <b>${escHtml(item.papel || "—")}</b></div>
-        ${item.lat != null && item.lon != null ? `<div class="muted" style="font-size:11.5px;margin-top:2px">Local: ${escHtml(item.municipio || "—")}/${escHtml(item.uf || "—")} (${item.lat}, ${item.lon})</div>` : ""}
+        ${item.lat != null && item.lon != null ? `<div class="muted" style="font-size:11.5px;margin-top:2px">Local: ${escHtml(item.municipio || "—")}/${escHtml(item.uf || "—")} (${escHtml(item.lat)}, ${escHtml(item.lon)})</div>` : ""}
       </div>
 
       <div style="margin-bottom:8px">

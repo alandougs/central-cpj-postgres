@@ -281,6 +281,14 @@ if __name__ == "__main__":
     app.config["CPJ_HOSTS_REDE"] = tuple(ips_locais() + [socket.gethostname().lower()]) if rede else ()
     servidor_wsgi = criar_servidor_wsgi(app, host, porta, ssl)
     os.makedirs(C.CASOS, exist_ok=True)
+
+    def sincronizar_pastas_casos():  # PE01: repete renomeações -entregue que ficaram pendentes
+        try:
+            for r in C.sincronizar_pastas():
+                print(f"Pasta do caso {r['id']}: {r['resultado']}", flush=True)
+        except Exception as e:
+            print(f"AVISO: sincronização das pastas dos casos falhou: {e}", flush=True)
+    threading.Thread(target=sincronizar_pastas_casos, daemon=True).start()
     threading.Thread(target=trabalhador, daemon=True).start()
     retomar_pendentes()
     url = f"{'https' if ssl else 'http'}://127.0.0.1:{porta}/"

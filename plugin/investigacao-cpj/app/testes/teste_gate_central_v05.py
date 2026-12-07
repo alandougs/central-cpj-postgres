@@ -15,6 +15,9 @@ from teste_gate_v04 import LIMPA, RELATORIO_EXTRACAO, TRANSCRICAO  # noqa: E402
 
 H = {"X-CPJ": "1"}
 RUIM = LIMPA.replace("R$ 1.500,00 para a chave", "R$ 7.777,77 para a chave")  # valor que não existe nos autos
+# Regra 25 (FL01): sem fluxo-financeiro.csv o gate bloqueia FLUXO_AUSENTE; o caso fictício não tem dado de movimentação
+# e dispensa o fluxograma no cabeçalho, para que só o achado de cada teste (valor inexistente ou nenhum) decida o resultado.
+DISPENSA = "fluxograma_dispensa: caso fictício de teste sem dado de movimentação financeira\n"
 
 
 class GateCentralV05(unittest.TestCase):
@@ -61,6 +64,8 @@ class GateCentralV05(unittest.TestCase):
         ext.mkdir(parents=True)
         (ext / "transcricao.md").write_text(TRANSCRICAO, encoding="utf-8")
         (ext / "relatorio_extracao.json").write_text(json.dumps(RELATORIO_EXTRACAO), encoding="utf-8")
+        minuta = minuta.replace("delegado: Dra. Delegada Fictícia\n---", "delegado: Dra. Delegada Fictícia\n" + DISPENSA + "---", 1)
+        assert DISPENSA in minuta, "cabeçalho da minuta fictícia mudou: a dispensa do fluxograma não foi inserida"
         (p / "03-relatorios" / "minuta-v01.md").write_text(minuta, encoding="utf-8")
         gerar_docx(str(self.ws), id_, "minuta-v01.md")
         return id_, p

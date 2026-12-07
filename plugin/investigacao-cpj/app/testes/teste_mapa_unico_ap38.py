@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from teste_interface_rg26 import InterfaceFixtureRG26
-from teste_mapa_real_mp91 import png_ficticio  # MP91: o mapa real pede tiles a tile.openstreetmap.org
+from teste_mapa_real_mp91 import TILE_URL_RE_JS, png_ficticio  # MP91: o mapa real pede tiles a tile.openstreetmap.org
 
 
 def executar_navegador_ap38(url, cenario):
@@ -34,7 +34,7 @@ const url=URL_FIXTURE;
   page.on('console',m=>{if(m.type()==='error')erros.push(m.text())});
   await page.route('**/*',async route=>{
    if(/^https?:/.test(route.request().url())&&new URL(route.request().url()).origin!==url){
-    if(new URL(route.request().url()).hostname==='tile.openstreetmap.org')await route.fulfill({status:200,contentType:'image/png',body:Buffer.from(PNG_B64,'base64')});
+    if(TILE_URL_RE_JS.test(route.request().url()))await route.fulfill({status:200,contentType:'image/png',body:Buffer.from(PNG_B64,'base64')});
     else{externas.push(route.request().url());await route.abort()}
    }else await route.continue();
   });
@@ -52,7 +52,7 @@ const url=URL_FIXTURE;
   process.exit(process.exitCode||0);
  }
 })().catch(e=>{console.error(e);process.exitCode=1});
-'''.replace('URL_FIXTURE', json.dumps(url)).replace('PNG_B64', json.dumps(base64.b64encode(png_ficticio()).decode())).replace('CENARIO', cenario)
+'''.replace('TILE_URL_RE_JS', TILE_URL_RE_JS).replace('URL_FIXTURE', json.dumps(url)).replace('PNG_B64', json.dumps(base64.b64encode(png_ficticio()).decode())).replace('CENARIO', cenario)
     try:
         resultado = subprocess.run([node, '-'], input=script, text=True, encoding='utf-8',
                                    env=env, capture_output=True, timeout=55)

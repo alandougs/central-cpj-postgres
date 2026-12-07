@@ -377,14 +377,19 @@ def buscar(q, caso=None, tipo=None, modalidade=None, n=10, fts=False, modo="auto
         db.close()
 
 
-def entidade(valor, tipo=None):
+def entidade(valor, tipo=None, caso=None, limite=None):
+    """Ocorrências do identificador. `limite` evita devolver centenas de milhares de linhas para um
+    número muito repetido (telefone de central, CNPJ de banco)."""
     db = conectar()
     sql = "SELECT caso, tipo, valor, pagina, arquivo FROM entidades WHERE valor_norm = ?"
     par = [norm(valor, tipo)]
     if re.fullmatch(r"\d{4,}", par[0]):  # contas são guardadas como banco|dígitos: aceita qualquer banco
         sql = sql.replace("WHERE valor_norm = ?", "WHERE (valor_norm = ? OR valor_norm LIKE ?)"); par.append(f"%|{par[0]}")
     if tipo: sql += " AND upper(tipo) = ?"; par.append(tipo.upper())
-    res = db.execute(sql + " ORDER BY caso, pagina", par).fetchall(); db.close()
+    if caso: sql += " AND caso = ?"; par.append(caso)
+    sql += " ORDER BY caso, pagina"
+    if limite: sql += " LIMIT ?"; par.append(int(limite))
+    res = db.execute(sql, par).fetchall(); db.close()
     return [dict(zip(("caso", "tipo", "valor", "pagina", "arquivo"), r)) for r in res]
 
 
@@ -470,15 +475,123 @@ def pesquisa_relacional(filtros, origem=None, limite=200):
     rows = db.execute(f"SELECT {','.join(cols)} FROM pessoas WHERE {' AND '.join(where)} "
                       f"ORDER BY origem, nome LIMIT ?", par + [limite]).fetchall()
     pessoas = [dict(zip(cols, r)) for r in rows]
-    # ocorrências nos autos (entidades extraídas das transcrições/fluxo financeiro) para CPF/telefone/CNPJ
+    # ocorrências nos autos (entidades extraídas das transcrições/fluxo financeiro) para CPF/telefone/CNPJ;
+    # "só bases de consulta" não mistura autos.
     ocorr = []
+    if origem == "consulta": db.close(); return pessoas, ocorr
     for k in ("cpf", "telefone", "cnpj"):
         d = re.sub(r"\D", "", str(filtros.get(k) or ""))
         if len(d) >= 8:
             ocorr += [dict(zip(("caso", "tipo", "valor", "pagina", "arquivo"), r)) for r in db.execute(
                 "SELECT caso, tipo, valor, pagina, arquivo FROM entidades WHERE valor_norm LIKE ? LIMIT 100", (f"%{d}%",))]
+    placa = re.sub(r"[^A-Z0-9]", "", str(filtros.get("placa") or "").upper())
+    if len(placa) >= 7:
+        ocorr += [dict(zip(("caso", "tipo", "valor", "pagina", "arquivo"), r)) for r in db.execute(
+            "SELECT caso, tipo, valor, pagina, arquivo FROM entidades WHERE upper(tipo) = 'PLACA' AND valor_norm = ? "
+            "LIMIT 100", (placa,))]
     db.close()
     return pessoas, ocorr
+
+
+# PQ01: campos da pesquisa de pessoas também procurados no texto dos autos. A tabela `pessoas` só tem
+# quem foi qualificado em pessoas.csv ou veio de base de consulta; sem isto, nome que só aparece em
+# extrato, depoimento ou BO voltava "Nenhum resultado".
+#
+# A expressão FTS é montada aqui, campo a campo, e não por `buscar(q)` com os valores colados: lá o
+# termo ausente recua para OR (um "da" bastaria), o que na Pesquisa vira falso positivo. Regras:
+# - todo campo preenchido é exigido no mesmo trecho (E), sem recuo;
+# - palavra de texto com 3+ letras casa por prefixo ("bren" acha BRENDA), como o LIKE da tabela pessoas;
+# - identificador casa por qualquer das grafias usuais (OU): o FTS (unicode61) parte "XXX.XXX.XXX-XX"
+#   em 4 tokens e não acha "XXXXXXXXXXX", e vice-versa;
+# - situação de mandado/cautelar só existe nos registros qualificados: com ela, não há trechos.
+CAMPOS_TEXTO_AUTOS = ("nome", "mae", "pai", "endereco", "empresa", "texto", "objeto", "local")
+CAMPOS_IDENT_AUTOS = ("cpf", "cnpj", "telefone", "rg", "processo", "bo", "placa", "data")
+CAMPOS_SO_REGISTRO = ("mandado", "cautelar", "mandado_estado", "cautelar_estado")
+
+
+def _fts_frase(t, prefixo=False):
+    t = re.sub(r"\s+", " ", str(t).replace('"', " ")).strip()
+    if not re.search(r"[^\W_]", t): return None  # frase sem token ("_" é separador no unicode61) anularia o E
+    return f'"{t}"' + ("*" if prefixo else "")
+
+
+def _grafias(campo, v):
+    """Grafias com que o identificador pode estar nos autos (quaisquer delas basta)."""
+    d = re.sub(r"\D", "", v)
+    g = [v]
+    if campo == "placa":
+        p = re.sub(r"[^A-Za-z0-9]", "", v)
+        g = [p] + ([f"{p[:3]} {p[3:]}"] if len(p) > 3 else [])  # "GMT-1234"/"GMT 1234" = 2 tokens
+    elif campo in ("cpf", "cnpj", "telefone", "rg", "processo") and len(d) >= 4:
+        g.append(d)
+        if campo == "cpf" and len(d) == 11: g.append(f"{d[:3]} {d[3:6]} {d[6:9]} {d[9:]}")
+        if campo == "cnpj" and len(d) == 14: g.append(f"{d[:2]} {d[2:5]} {d[5:8]} {d[8:12]} {d[12:]}")
+        if campo == "rg" and len(d) == 9: g.append(f"{d[:2]} {d[2:5]} {d[5:8]} {d[8:]}")  # padrão SP
+        if campo == "processo" and len(d) == 20:  # numeração única do CNJ
+            g.append(f"{d[:7]} {d[7:9]} {d[9:13]} {d[13]} {d[14:16]} {d[16:]}")
+        if campo == "telefone" and len(d) >= 8:
+            local = d[2:] if len(d) in (10, 11) else d  # sem DDD
+            g += [local, f"{local[:-4]} {local[-4:]}"]
+    elif campo == "data":
+        m = re.fullmatch(r"(\d{1,2})\D(\d{1,2})\D(\d{2,4})", v.strip())
+        if m: g.append(f"{int(m[1]):02d} {int(m[2]):02d} {m[3]}")
+    return [x for x in dict.fromkeys(_fts_frase(x) for x in g) if x]
+
+
+def expressao_pesquisa(filtros):
+    """Expressão FTS5 (segura: só frases entre aspas) para os campos da pesquisa de pessoas, ou ''."""
+    grupos = []
+    for k in CAMPOS_TEXTO_AUTOS:
+        termos = re.findall(r"[\w@.\-/]+", str(filtros.get(k) or ""))
+        for i, t in enumerate(termos):
+            # prefixo só na última palavra (a que está sendo digitada); as anteriores já estão completas
+            f = _fts_frase(t, prefixo=i == len(termos) - 1 and len(t) >= 3 and re.fullmatch(r"\w+", t) is not None)
+            if f: grupos.append([f])
+    for k in CAMPOS_IDENT_AUTOS:
+        v = str(filtros.get(k) or "").strip()
+        if v:
+            g = _grafias(k, v)
+            if g: grupos.append(g)
+    return " AND ".join("(" + " OR ".join(g) + ")" for g in grupos)
+
+
+RE_PLACA = r"[A-Za-z]{3}[-\s]?\d[A-Za-z0-9]\d{2}"
+
+
+def expressao_identificador(q):
+    """Para a aba Texto: se `q` é só um identificador (número com pontuação ou placa), expressão FTS5 com
+    as grafias usuais dele; senão ''. O tipo é inferido pela quantidade de dígitos. Inclui sempre a
+    leitura comum (todos os termos, em qualquer posição), para não perder frase curta com o mesmo formato
+    ("Rua 1234", "Apt 1502")."""
+    q = (q or "").strip()
+    if re.fullmatch(RE_PLACA, q):
+        alts = _grafias("placa", q)
+    elif re.fullmatch(r"[\d.\-/() +]+", q):
+        d = re.sub(r"\D", "", q)
+        tipos = {11: ("cpf", "telefone"), 14: ("cnpj",), 20: ("processo",), 10: ("telefone",),
+                 9: ("telefone", "rg"), 8: ("telefone",)}.get(len(d))
+        if not tipos: return ""
+        alts = [g for t in tipos for g in _grafias(t, q)]
+    else:
+        return ""
+    termos = [f for f in (_fts_frase(t) for t in re.findall(r"[\w@.\-/]+", q)) if f]
+    if termos: alts.append("(" + " AND ".join(termos) + ")")
+    return " OR ".join(dict.fromkeys(alts))
+
+
+def trechos_pesquisa(filtros, origem=None, n=50):
+    """(trechos dos autos indexados que contêm todos os valores informados, aviso) — formato de `buscar`.
+    Busca textual literal (sem semântica), sem acento e sem diferenciar maiúsculas. `origem='consulta'`
+    restringe às bases importadas, que não têm autos: devolve vazio."""
+    if origem == "consulta": return [], None
+    if any(str(filtros.get(k) or "").strip() for k in CAMPOS_SO_REGISTRO):
+        if any(str(filtros.get(k) or "").strip() for k in CAMPOS_TEXTO_AUTOS + CAMPOS_IDENT_AUTOS):
+            return [], ("Trechos dos autos não exibidos: a situação de mandado/cautelar só existe nos registros "
+                        "qualificados. Retire esse filtro ou use a aba Texto para procurar nos autos.")
+        return [], None
+    expr = expressao_pesquisa(filtros)
+    if not expr: return [], None
+    return buscar(expr, n=n, fts=True, modo="lexical")
 
 
 TIPOS_NO = ("PESSOA", "NOME", "CPF", "RG", "TELEFONE", "PLACA", "CNPJ", "EMPRESA", "EMAIL", "ENDERECO", "PROCESSO", "BO",

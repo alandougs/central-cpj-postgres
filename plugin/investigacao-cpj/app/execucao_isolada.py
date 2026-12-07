@@ -83,7 +83,7 @@ confiáveis, como o runtime dos SDKs. Nenhuma ferramenta nativa chega ao modelo.
                   "HOMEDRIVE", "HOMEPATH", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "COMSPEC"}
     env = {k: v for k, v in os.environ.items() if k.upper() in permitidas}
     env.update(PYTHONIOENCODING="utf-8", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
-    logs = Path(pl.ws) / "casos" / job["caso"] / "ia-logs"
+    logs = Path(PL._pasta_caso(pl.ws, job["caso"])) / "ia-logs"  # PE01: não recriar a pasta sem -entregue
     logs.mkdir(parents=True, exist_ok=True)
     log = logs / (str(time.time_ns()) + "-claude-limitado.jsonl")
     with tempfile.TemporaryDirectory(prefix="cpj-claude-transporte-") as cwd:

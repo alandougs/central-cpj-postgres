@@ -25,6 +25,7 @@ WS = ws_padrao()
 if len(sys.argv) < 4: raise SystemExit('Uso: progresso.py <ID> <percentual> "<etapa>"')
 id_, pct, etapa = sys.argv[1], max(0, min(100, int(float(sys.argv[2])))), " ".join(sys.argv[3:])
 d = os.path.join(WS, "casos", id_)
+if not os.path.isdir(d) and os.path.isdir(d + "-entregue"): d += "-entregue"  # PE01: pasta do caso com baixa
 if not os.path.isdir(d): raise SystemExit(f"Caso inexistente: {id_}")
 p = os.path.join(d, "ia-progresso.json")
 json.dump({"pct": pct, "etapa": etapa, "ts": datetime.datetime.now().isoformat(timespec="seconds")},

@@ -774,12 +774,13 @@ class Fluxos:
                         trabs = json.load(f).get("trabalhos", [])
                 except (OSError, ValueError):
                     continue
+                id_caso = nome[:-len("-entregue")] if nome.endswith("-entregue") else nome  # PE01
                 for t in trabs:
                     if not isinstance(t, dict) or not t.get("doc"):
                         continue
                     st = t.get("status")
-                    por_caso.setdefault(nome, []).append(
-                        ("extracao", "processamento", f"{nome}|{t['doc']}|{t.get('enfileirado', '')}", t.get("arquivo") or t["doc"],
+                    por_caso.setdefault(id_caso, []).append(
+                        ("extracao", "processamento", f"{id_caso}|{t['doc']}|{t.get('enfileirado', '')}", t.get("arquivo") or t["doc"],
                          ESTADO_PROCESSAMENTO.get(st, "aguardando_operador"),
                          t.get("progresso") if st == "processando" and isinstance(t.get("progresso"), (int, float)) else None,
                          t.get("erro") or ("estado legado desconhecido: " + str(st) if st not in ESTADO_PROCESSAMENTO else "")))

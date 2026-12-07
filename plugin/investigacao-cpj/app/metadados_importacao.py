@@ -46,7 +46,7 @@ def _fonte(fonte):
 
 def validar_caso(caso, id_):
     _objeto(caso, "caso.json")
-    _exigir("id" not in caso or caso["id"] == id_, "id")
+    _exigir("id" not in caso or caso["id"] in (id_, id_[:-len("-entregue")] if id_.endswith("-entregue") else id_), "id")
     _textos(caso, "ordem_servico bo inquerito ipe processo referencia natureza modalidade status prazo requisitante "
             "delegado delegado_genero escrivao prioridade determinacao criado_por responsavel observacoes criado_em atualizado_em baixa_ignorar")
     for campo in ("vitimas", "investigados"):

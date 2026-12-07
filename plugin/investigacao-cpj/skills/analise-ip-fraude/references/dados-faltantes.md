@@ -32,4 +32,4 @@ DADOS FALTANTES — PROVIDENCIAR (OPERADOR)
 ## Onde o aviso aparece
 1. **Sempre** na resposta final ao operador (em CAIXA ALTA).
 2. Em `02-analise\dados-faltantes.md` (mesmo texto).
-3. No relatório: **não** vira lista nem sugestão de providência; a lacuna aparece como **ressalva objetiva** na Conclusão ("os autos não trazem…"), em texto corrido. Se o dado faltar no cabeçalho ou em qualificação essencial, use `{...}` e avise em CAIXA ALTA.
+3. No relatório: **não** vira lista nem sugestão de providência; a lacuna aparece como **ressalva objetiva** na Conclusão ("os autos não trazem…"), em texto corrido. Se o dado faltar no cabeçalho ou em qualificação essencial, use `{...}` e avise em CAIXA ALTA. A ressalva de qualificação vale só para quem continua sem ela ao fechar a minuta: obtida a qualificação, retire-a da Conclusão. A vítima não é qualificada no relatório, e a falta da qualificação dela não é dado faltante (lições de 02/12 e 04/12/2026 em `calibracao\licoes-aprendidas.md`).

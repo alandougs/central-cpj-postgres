@@ -44,7 +44,16 @@ def so_fls(texto):
     return texto
 
 
-LIMPA_FLS = so_fls(LIMPA)
+def com_dispensa(texto):
+    """Regra 25 (FL01): caso fictício sem CSV de fluxo precisa da justificativa de dispensa no cabeçalho YAML.
+    Só acrescenta a linha; o conteúdo verificado por este teste (mapa de folhas, citações) não muda."""
+    return trocar(texto, "delegado: Dra. Delegada Fictícia\n---",
+                  "delegado: Dra. Delegada Fictícia\nfluxograma_dispensa: caso fictício de teste sem dado de "
+                  "movimentação financeira\n---")
+
+
+LIMPA_D = com_dispensa(LIMPA)
+LIMPA_FLS = so_fls(LIMPA_D)
 
 
 def mapa(linhas, cabecalho="| Fls. | Pág. do PDF | Documento |"):
@@ -224,7 +233,7 @@ class TesteConferirFlsMQ02(unittest.TestCase):
         mapa_errado = mapa([(3, 4, DOC), (4, 4, DOC), (5, 4, DOC), (6, 1, DOC)])
         resultados = []
         for versao, texto in (("22", None), ("23", MAPA_OK), ("24", mapa_errado)):
-            cod, res = self.rodar(versao, LIMPA, texto)
+            cod, res = self.rodar(versao, LIMPA_D, texto)
             self.assertEqual(cod, 0, self.dump(res))
             resultados.append(([(a["codigo"], a["linha"], a["dado"], a["citado"], a["paginas_citadas"],
                                  a["localizado_em"]) for a in res["achados"]],

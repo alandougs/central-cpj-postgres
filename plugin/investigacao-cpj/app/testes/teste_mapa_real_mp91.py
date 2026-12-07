@@ -28,6 +28,11 @@ SRI_OFICIAL = {  # Leaflet 1.9.4, valores publicados pelo projeto
 }
 
 
+# MP92: única forma de URL de tile aceita pelos harnesses de navegador (https, host exato, só z/x/y, sem consulta).
+TILE_URL_RE = r'^https://tile\.openstreetmap\.org/\d{1,2}/\d+/\d+\.png$'
+TILE_URL_RE_JS = '/' + TILE_URL_RE.replace('/', r'\/') + '/'
+
+
 def png_ficticio(lado=256, cinza=226):
     def bloco(tipo, dados):
         corpo = tipo + dados
@@ -150,6 +155,28 @@ class BibliotecaLocal(unittest.TestCase):
         self.assertIn('https://tile.openstreetmap.org/{z}/{x}/{y}.png', urls)
         self.assertNotIn('unpkg', js)
         self.assertNotIn('cdn', js.lower())
+
+
+class GuardaDeTiles(unittest.TestCase):
+    """MP92: os harnesses AP38/AP39/AG90 só respondem a URLs de tile na forma exata, e não só pelo host."""
+
+    def test_regex_aceita_apenas_z_x_y_png_em_https_no_host_exato(self):
+        ok = re.compile(TILE_URL_RE)
+        self.assertTrue(ok.match('https://tile.openstreetmap.org/5/10/17.png'))
+        for ruim in ('http://tile.openstreetmap.org/5/10/17.png',
+                     'https://tile.openstreetmap.org/5/10/17.png?caso=OS-1-2099',
+                     'https://tile.openstreetmap.org/5/10/17.png#x',
+                     'https://tile.openstreetmap.org/caso/OS-1-2099/17.png',
+                     'https://tile.openstreetmap.org.evil.example/5/10/17.png',
+                     'https://a.tile.openstreetmap.org/5/10/17.png',
+                     'https://tile.openstreetmap.org/'):
+            self.assertFalse(ok.match(ruim), ruim)
+
+    def test_harnesses_usam_a_guarda_exata_e_nao_so_o_host(self):
+        for nome in ('teste_mapa_unico_ap38.py', 'teste_apple_ui_ap39.py', 'teste_interface_astra_ag90.py'):
+            fonte = (Path(__file__).resolve().parent / nome).read_text(encoding='utf-8')
+            self.assertIn('TILE_URL_RE_JS', fonte, nome + ': usa a guarda compartilhada')
+            self.assertNotRegex(fonte, r"hostname\s*===\s*'tile\.openstreetmap\.org'", nome + ': não filtra só pelo host')
 
 
 class MapaReal(InterfaceFixtureRG26):
@@ -291,6 +318,77 @@ class MapaReal(InterfaceFixtureRG26):
   await page.waitForFunction(()=>document.getElementById('mapa-inspetor-conteudo').textContent.includes('Pessoa fictícia D'));
   await page.locator('#b-fecha-fanout').click();
   assert.equal(await page.locator('.mapa-real-satelite').count(),0);
+''')
+
+    def test_08_aproximado_e_documentado_se_distinguem_no_mapa_real(self):
+        self.cenario(r'''
+  await abrirMapa();
+  await page.evaluate(()=>CPJInteligenciaMapa.mapaReal().setView([-22.1,-51.43],12,{animate:false}));
+  await page.waitForFunction(()=>document.querySelectorAll('.mapa-real-marcador').length===3);
+  const info=sel=>page.evaluate(s=>{const m=document.querySelector(s),c=getComputedStyle(m.querySelector('.mrk-disco'));return{cls:m.className,estilo:c.outlineStyle,cor:c.outlineColor}},sel);
+  const ap=await info('.mapa-real-marcador[data-ponto-id="p1"]'),doc=await info('.mapa-real-marcador[data-ponto-id="p2"]');
+  assert.match(ap.cls,/mrk-aprox/);assert.doesNotMatch(ap.cls,/mrk-doc/);
+  assert.equal(ap.estilo,'dashed','município aproximado: contorno tracejado (como na legenda)');
+  assert.match(doc.cls,/mrk-doc/);assert.doesNotMatch(doc.cls,/mrk-aprox/);
+  assert.equal(doc.estilo,'solid','coordenada documentada: contorno sólido');
+  const dica=async sel=>{await page.locator(sel).hover();await page.waitForSelector('.leaflet-tooltip');const t=await page.locator('.leaflet-tooltip').last().innerText();await page.mouse.move(2,2);return t};
+  assert.match(await dica('.mapa-real-marcador[data-ponto-id="p1"]'),/aprox\. \(centro do município\)/);
+  await page.waitForFunction(()=>!document.querySelector('.leaflet-tooltip'));
+  assert.match(await dica('.mapa-real-marcador[data-ponto-id="p2"]'),/coord\. documentada/);
+  await page.waitForFunction(()=>!document.querySelector('.leaflet-tooltip'));
+  // selecionar o aproximado não pode parecer coordenada documentada: segue tracejado e sem o âmbar do contorno documentado
+  await page.locator('.mapa-real-marcador[data-ponto-id="p1"]').click();
+  await page.waitForSelector('.mapa-real-marcador.mrk-sel[data-ponto-id="p1"]');
+  const sel=await info('.mapa-real-marcador.mrk-sel[data-ponto-id="p1"]');
+  assert.equal(sel.estilo,'dashed','selecionado continua tracejado');
+  assert.notEqual(sel.cor,doc.cor,'a seleção não reusa a cor do contorno documentado');
+  // grupo municipal aproximado e marcador agrupado também dizem a precisão
+  await page.evaluate(()=>CPJInteligenciaMapa.mapaReal().setView([-25.4284,-49.2733],10,{animate:false}));
+  await page.locator('.mapa-real-marcador[data-grupo-id="g3"]').waitFor({state:'visible'});
+  assert.match(await dica('.mapa-real-marcador[data-grupo-id="g3"]'),/aprox\. \(centro do município\)/);
+  assert.equal(await page.locator('.mapa-real-marcador[data-grupo-id="g3"].mrk-aprox').count(),1);
+''')
+
+    def test_09_zoom_ao_aproximar_so_localidades_aproximadas_nao_sugere_endereco(self):
+        self.cenario(r'''
+  const F2={pontos:[
+   {id:'p1',nome:'Pessoa fictícia A',tipo_pessoa:'PF',caso:'OS-931-2099',municipio:'Presidente Prudente',uf:'SP',lat:-22.1207,lon:-51.3925,precisao:'municipio_aproximado'},
+   {id:'p5',nome:'Pessoa fictícia E',tipo_pessoa:'PF',caso:'OS-931-2099',municipio:'Vizinha',uf:'SP',lat:-22.1700,lon:-51.4100,precisao:'municipio_aproximado'}],
+   grupos:[
+   {id:'g1',total:1,pf:1,pj:0,registros_ids:['p1'],municipio:'Presidente Prudente',uf:'SP',lat:-22.1207,lon:-51.3925,casos:['OS-931-2099'],precisoes:['municipio_aproximado']},
+   {id:'g5',total:1,pf:1,pj:0,registros_ids:['p5'],municipio:'Vizinha',uf:'SP',lat:-22.1700,lon:-51.4100,casos:['OS-931-2099'],precisoes:['municipio_aproximado']}],
+   sem_localizacao:[],resumo:{total_registros:2,localizados:2,sem_localizacao:0,pf_localizados:2,pj_localizados:0,precisao_municipio:2,precisao_coordenada:0},cartografia:{ufs:{}}};
+  await page.route('**/api/inteligencia/mapa*',r=>r.fulfill({json:F2}));
+  await abrirMapa();
+  const z0=await zoomDoMapa();
+  const grande=page.locator('.mapa-real-marcador[data-agrupado="1"]');
+  assert.equal(await grande.count(),1,'as duas localidades próximas agrupam');
+  assert.match(await (async()=>{await grande.hover();await page.waitForSelector('.leaflet-tooltip');return page.locator('.leaflet-tooltip').last().innerText()})(),/posição média/i);
+  await grande.click();
+  await page.waitForFunction(z=>CPJInteligenciaMapa.mapaReal().getZoom()>z,z0);
+  await page.waitForTimeout(900);
+  const z1=await zoomDoMapa();
+  assert.ok(z1<=11,'só aproximados: o zoom não chega a nível de rua (centro do município), ficou em '+z1);
+''')
+
+    def test_10_numeros_nos_tooltips_e_no_inspetor_sao_escapados(self):
+        self.cenario(r'''
+  const F3={pontos:[
+   {id:'p3',nome:'Pessoa fictícia C',tipo_pessoa:'PF',caso:'OS-932-2099',municipio:'Curitiba',uf:'PR',lat:'-25.4284<s id="lat-xss">x</s>',lon:'-49.2733<s id="lon-xss">y</s>',precisao:'municipio_aproximado',papel:'investigado'},
+   {id:'p4',nome:'Pessoa fictícia D',tipo_pessoa:'PF',caso:'OS-932-2099',municipio:'Curitiba',uf:'PR',lat:'-25.4284<s id="lat-xss">x</s>',lon:'-49.2733<s id="lon-xss">y</s>',precisao:'municipio_aproximado',papel:'vítima'}],
+   grupos:[{id:'g3',total:2,pf:'<u id="pf-xss">2</u>',pj:'<u id="pj-xss">0</u>',registros_ids:['p3','p4'],municipio:'Curitiba',uf:'PR',lat:-25.4284,lon:-49.2733,casos:['OS-932-2099'],precisoes:['municipio_aproximado']}],
+   sem_localizacao:[],resumo:{total_registros:2,localizados:2,sem_localizacao:0,pf_localizados:2,pj_localizados:0,precisao_municipio:2,precisao_coordenada:0},cartografia:{ufs:{}}};
+  await page.route('**/api/inteligencia/mapa*',r=>r.fulfill({json:F3}));
+  await abrirMapa();
+  await page.evaluate(()=>CPJInteligenciaMapa.mapaReal().setView([-25.4284,-49.2733],10,{animate:false}));
+  const g3=page.locator('.mapa-real-marcador[data-grupo-id="g3"]');await g3.waitFor({state:'visible'});
+  await g3.hover();await page.waitForSelector('.leaflet-tooltip');
+  assert.equal(await page.locator('.leaflet-tooltip u').count(),0,'números do tooltip não viram elemento');
+  await g3.click();await page.waitForSelector('#mapa-fanout-box:not([hidden])');
+  await page.locator('#mapa-fanout-box [data-fanout-membro]').first().click();
+  await page.waitForFunction(()=>document.getElementById('mapa-inspetor-conteudo').textContent.includes('Pessoa fictícia'));
+  assert.equal(await page.locator('#mapa-inspetor-conteudo s').count(),0,'lat/lon do inspetor não viram elemento');
+  assert.equal(await page.locator('#pf-xss,#pj-xss,#lat-xss,#lon-xss').count(),0);
 ''')
 
     def test_07_estreito_e_tema_claro_continuam_utilizaveis(self):
